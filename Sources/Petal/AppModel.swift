@@ -83,6 +83,7 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(nameTransitionDuration, forKey: "nameTransitionDuration") }
     }
     private var previewEnd: DispatchWorkItem?
+    private var settleRead: DispatchWorkItem?
     private let stage = NameStage()
     private let tip = MissionControlTip()
     /// True while the size slider is held: the name comes in front of the windows so you see it change.
@@ -102,7 +103,7 @@ final class AppModel: ObservableObject {
         nameTransition = NameTransition.load(UserDefaults.standard.string(forKey: "nameTransition"))
         nameTransitionDuration = NameTransition.clampDuration(UserDefaults.standard.double(forKey: "nameTransitionDuration"))
         let onChange: @Sendable (Notification) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            MainActor.assumeIsolated { self?.refreshSettling() }
         }
         observers = [
             NSWorkspace.shared.notificationCenter.addObserver(
@@ -118,8 +119,8 @@ final class AppModel: ObservableObject {
             self.placeNames()
             if !open {
                 self.tip.hide()
-                // Desktops may have been dragged into a new order.
-                self.refresh()
+                // Desktops may have been dragged into a new order, or closed.
+                self.refreshSettling()
             }
         }
         refresh()
@@ -146,6 +147,18 @@ final class AppModel: ObservableObject {
         activeID = read.activeID
         labels.prune(keeping: Set(snapshot.desktops.map(\.uuid)))
         syncOverlays()
+    }
+
+    /// Reads now and again a moment later. A closed Desktop's name window is moved
+    /// onto the one you're on, and the Dock can still list the closed Desktop for a
+    /// beat after Mission Control closes, so a single read would keep that window.
+    private func refreshSettling() {
+        refresh()
+        settleRead?.cancel()
+        let again = DispatchWorkItem { [weak self] in self?.refresh() }
+        settleRead = again
+        // ponytail: fixed 1 s wait; poll the Space list while Mission Control is open if the Dock ever lags longer.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: again)
     }
 
     func rename(_ desktop: Desktop, to name: String) {
