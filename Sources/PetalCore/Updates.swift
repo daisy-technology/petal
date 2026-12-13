@@ -57,6 +57,8 @@ public enum Updates {
         public let page: URL
         /// `Petal.zip`, when the release has one.
         public let download: URL?
+        /// `Petal.zip.sha256`, which the release workflow publishes next to it.
+        public let checksum: URL?
     }
 
     /// The newest release in GitHub's list that is newer than `current`, or nil.
@@ -71,10 +73,28 @@ public enum Updates {
                   let page = github(entry["html_url"])
             else { return nil }
             let assets = entry["assets"] as? [[String: Any]] ?? []
-            let zip = assets.first { $0["name"] as? String == "Petal.zip" }.flatMap { github($0["browser_download_url"]) }
-            return Release(version: version, page: page, download: zip)
+            func asset(_ name: String) -> URL? {
+                assets.first { $0["name"] as? String == name }.flatMap { github($0["browser_download_url"]) }
+            }
+            return Release(version: version, page: page, download: asset("Petal.zip"), checksum: asset("Petal.zip.sha256"))
         }
         return releases.filter { $0.version > current }.max { $0.version < $1.version }
+    }
+
+    /// The SHA-256 that a `shasum -a 256` listing gives for `file`, lowercased, or nil.
+    /// Lines look like `<64 hex>  dist/Petal.zip`; only the path's last part is compared.
+    public static func sha256(of file: String, in listing: String) -> String? {
+        for line in listing.split(whereSeparator: \.isNewline) {
+            let parts = line.split(separator: " ", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let hash = parts[0].lowercased()
+            var path = parts[1].trimmingCharacters(in: .whitespaces)
+            if path.hasPrefix("*") { path.removeFirst() }  // binary-mode marker
+            guard path.split(separator: "/").last.map(String.init) == file,
+                  hash.count == 64, hash.allSatisfy(\.isHexDigit) else { continue }
+            return hash
+        }
+        return nil
     }
 
     private static func github(_ value: Any?) -> URL? {

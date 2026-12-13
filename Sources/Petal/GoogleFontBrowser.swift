@@ -14,11 +14,17 @@ struct BrandHeader: View {
             Text("Petal").font(.headline)
             Spacer()
             if case .available(let release) = model.update {
-                Button("Update to \(release.version)", action: model.downloadUpdate)
+                Button("Update to \(release.version)", action: model.installUpdate)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .help("Downloads Petal.zip from GitHub. Unzip it and replace Petal in Applications.")
+                    .help("Downloads Petal \(release.version) from GitHub, replaces this copy and reopens Petal.")
                     .transition(.opacity)
+            } else if model.update == .installing {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Updating…").font(.caption).foregroundStyle(.secondary)
+                }
+                .transition(.opacity)
             } else if let version = AppModel.version {
                 Text(version).font(.caption).foregroundStyle(.tertiary)
             }

@@ -196,6 +196,7 @@ extension MenuView {
         switch model.update {
         case .idle: ""
         case .checking: "Checking…"
+        case .installing: "Updating…"
         case .upToDate: "Up to date"
         case .failed: "Couldn’t check"
         case .available(let release): "\(release.version) is out"
