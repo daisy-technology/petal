@@ -70,6 +70,11 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Shows the Desktop's name in the middle of the screen for a moment after each switch.
+    @Published var showHUD: Bool {
+        didSet { UserDefaults.standard.set(showHUD, forKey: "showHUD") }
+    }
+
     @Published var nameSize: Double {
         didSet {
             UserDefaults.standard.set(nameSize, forKey: "nameSize")
@@ -86,6 +91,8 @@ final class AppModel: ObservableObject {
     private var settleRead: DispatchWorkItem?
     private let stage = NameStage()
     private let tip = MissionControlTip()
+    private let hud = SwitchHUD()
+    private var labelsWatch: DispatchSourceFileSystemObject?
     /// True while the size slider is held: the name comes in front of the windows so you see it change.
     private var previewingName = false
 
@@ -98,6 +105,7 @@ final class AppModel: ObservableObject {
     init() {
         showEdge = UserDefaults.standard.object(forKey: "showEdge") as? Bool ?? true
         showName = UserDefaults.standard.object(forKey: "showName") as? Bool ?? true
+        showHUD = UserDefaults.standard.object(forKey: "showHUD") as? Bool ?? true
         let size = UserDefaults.standard.double(forKey: "nameSize")
         nameSize = NameOverlay.sizes.contains(size) ? size : NameOverlay.defaultSize
         nameTransition = NameTransition.load(UserDefaults.standard.string(forKey: "nameTransition"))
@@ -105,9 +113,18 @@ final class AppModel: ObservableObject {
         let onChange: @Sendable (Notification) -> Void = { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshSettling() }
         }
+        let onSwitch: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refreshSettling()
+                if self.showHUD, self.missionControl?.isOpen != true, self.active != nil {
+                    self.hud.show(self.title, color: self.activeColor?.nsColor)
+                }
+            }
+        }
         observers = [
             NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: onChange),
+                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: onSwitch),
             NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: onChange),
         ]
@@ -124,6 +141,27 @@ final class AppModel: ObservableObject {
             }
         }
         refresh()
+        watchLabels()
+    }
+
+    /// The `petal` command line tool writes the same file; follow it live.
+    /// Watches the folder because the file is replaced, not edited, on every save.
+    private func watchLabels() {
+        let folder = labels.file.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fd = open(folder.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.labels.reload() else { return }
+                self.objectWillChange.send()
+                self.syncOverlays()
+            }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        labelsWatch = source
     }
 
     var active: Desktop? { snapshot.desktop(id64: activeID) }

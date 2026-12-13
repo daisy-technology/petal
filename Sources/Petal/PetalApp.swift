@@ -119,6 +119,7 @@ struct MenuView: View {
                     .padding(.horizontal, Metrics.inset)
                 }
             }
+            SettingRow(title: "Show name when switching", isOn: $model.showHUD)
             SettingRow(title: "Show color edge", isOn: $model.showEdge)
             SettingRow(title: "Launch at login", isOn: Binding(
                 get: { model.launchAtLogin },

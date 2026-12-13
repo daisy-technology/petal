@@ -78,25 +78,29 @@ final class LabelsTests: XCTestCase {
     private var defaults: UserDefaults!
     private let d1 = Desktop(uuid: "a", id64: 1, display: "D1", number: 1)
 
+    private var file: URL!
+
     override func setUp() {
         suite = "petal.tests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite!)/labels.json")
     }
 
     override func tearDown() {
         defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
     // T-7
     func testRenameTrims() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "  Design  ")
         XCTAssertEqual(labels.name(for: d1), "Design")
     }
 
     // T-8
     func testBlankRenameRestoresDefault() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "Design")
         labels.rename("a", to: "   ")
         XCTAssertEqual(labels.name(for: d1), "Desktop 1")
@@ -104,34 +108,34 @@ final class LabelsTests: XCTestCase {
 
     // T-9
     func testRenameCapsLength() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: String(repeating: "x", count: 40))
         XCTAssertEqual(labels.name(for: d1).count, Labels.maxLength)
     }
 
     // T-10
     func testPersistsAcrossInstances() {
-        let first = Labels(defaults: defaults)
+        let first = Labels(defaults: defaults, file: file)
         first.rename("a", to: "Mail")
         first.toggleColor("a", .teal)
-        let second = Labels(defaults: defaults)
+        let second = Labels(defaults: defaults, file: file)
         XCTAssertEqual(second.name(for: d1), "Mail")
         XCTAssertEqual(second.color(for: "a"), .swatch(.teal))
     }
 
     // T-11
     func testPruneDropsMissingDesktops() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "Keep")
         labels.rename("gone", to: "Old")
         labels.prune(keeping: ["a"])
         XCTAssertEqual(Set(labels.all.keys), ["a"])
-        XCTAssertEqual(Set(Labels(defaults: defaults).all.keys), ["a"])
+        XCTAssertEqual(Set(Labels(defaults: defaults, file: file).all.keys), ["a"])
     }
 
     // T-12
     func testPruneWithNothingSeenKeepsEverything() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "Keep")
         labels.prune(keeping: [])
         XCTAssertEqual(labels.name(for: d1), "Keep")
@@ -139,7 +143,7 @@ final class LabelsTests: XCTestCase {
 
     // T-13
     func testToggleColor() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.toggleColor("a", .pink)
         XCTAssertEqual(labels.color(for: "a"), .swatch(.pink))
         labels.toggleColor("a", .blue)
@@ -150,7 +154,7 @@ final class LabelsTests: XCTestCase {
 
     // T-14
     func testEmptyEntryIsRemoved() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "Name")
         labels.toggleColor("a", .red)
         labels.rename("a", to: "")
@@ -160,10 +164,10 @@ final class LabelsTests: XCTestCase {
 
     // T-16
     func testCustomColorIsNormalizedAndPersists() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.setCustomColor("a", hex: "#ff8800")
         XCTAssertEqual(labels.color(for: "a"), .custom("#FF8800"))
-        let tint = Labels(defaults: defaults).color(for: "a")
+        let tint = Labels(defaults: defaults, file: file).color(for: "a")
         XCTAssertEqual(tint, .custom("#FF8800"))
         XCTAssertEqual(tint?.rgb?.r, 255)
         XCTAssertEqual(tint?.rgb?.g, 136)
@@ -172,7 +176,7 @@ final class LabelsTests: XCTestCase {
 
     // T-17
     func testInvalidCustomColorIsRejected() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.toggleColor("a", .green)
         for bad in ["orange", "#12345", "#GGGGGG", "FF8800", ""] {
             labels.setCustomColor("a", hex: bad)
@@ -184,7 +188,7 @@ final class LabelsTests: XCTestCase {
     func testUnknownStoredColorKeepsTheName() {
         let json = #"{"a":{"name":"Mail","color":"ultraviolet"}}"#
         defaults.set(Data(json.utf8), forKey: "labels")
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         XCTAssertEqual(labels.name(for: d1), "Mail")
         XCTAssertNil(labels.color(for: "a"))
     }
@@ -194,7 +198,7 @@ final class LabelsTests: XCTestCase {
         let raw = (0..<2).map { d in
             display("D\(d)", current: "s\(d)-0", (0..<8).map { space(d * 8 + $0, "s\(d)-\($0)") })
         }
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         for i in 0..<8 { labels.rename("s0-\(i)", to: "Name \(i)") }
         let start = DispatchTime.now()
         let snap = Spaces.parse(raw)
@@ -209,18 +213,22 @@ final class LabelStoreTests: XCTestCase {
     private var suite: String!
     private var defaults: UserDefaults!
 
+    private var file: URL!
+
     override func setUp() {
         suite = "petal.tests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite!)/labels.json")
     }
 
     override func tearDown() {
         defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
     // T-19
     func testClearColorKeepsName() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "Mail")
         labels.setCustomColor("a", hex: "#336699")
         labels.clearColor("a")
@@ -231,8 +239,49 @@ final class LabelStoreTests: XCTestCase {
     // T-20
     func testOldMenuOrderIsDropped() {
         defaults.set(["c", "a"], forKey: "order")
-        _ = Labels(defaults: defaults)
+        _ = Labels(defaults: defaults, file: file)
         XCTAssertNil(defaults.object(forKey: "order"))
+    }
+
+    // T-29
+    func testLegacyNamesMoveToTheFileAndStayInDefaults() {
+        defaults.set(Data(#"{"a":{"name":"Mail","color":"teal"}}"#.utf8), forKey: "labels")
+        _ = Labels(defaults: defaults, file: file)
+        let fresh = Labels(defaults: UserDefaults(suiteName: suite + ".empty")!, file: file)
+        XCTAssertEqual(fresh.all["a"]?.name, "Mail")
+        XCTAssertEqual(fresh.color(for: "a"), .swatch(.teal))
+        XCTAssertNotNil(defaults.data(forKey: "labels"))
+    }
+
+    // T-30
+    func testReloadPicksUpTheCommandLineToolsWrite() throws {
+        let labels = Labels(defaults: defaults, file: file)
+        labels.setCustomColor("a", hex: "#336699")
+        try Data(##"{"a":{"color":"#336699","name":"From CLI"}}"##.utf8).write(to: file, options: .atomic)
+        XCTAssertTrue(labels.reload())
+        XCTAssertEqual(labels.all["a"]?.name, "From CLI")
+        XCTAssertFalse(labels.reload())
+    }
+
+    // T-31
+    func testAChangeReadsTheFileFirst() throws {
+        let labels = Labels(defaults: defaults, file: file)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"b":{"name":"From CLI"}}"#.utf8).write(to: file, options: .atomic)
+        labels.rename("a", to: "Mine")
+        let back = Labels(defaults: defaults, file: file)
+        XCTAssertEqual(back.all["b"]?.name, "From CLI")
+        XCTAssertEqual(back.all["a"]?.name, "Mine")
+    }
+
+    // T-32
+    func testUnreadableFileIsSetAsideNotOverwritten() throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: file)
+        let labels = Labels(defaults: defaults, file: file)
+        XCTAssertTrue(labels.all.isEmpty)
+        let aside = file.deletingPathExtension().appendingPathExtension("unreadable.json")
+        XCTAssertEqual(try String(contentsOf: aside, encoding: .utf8), "not json")
     }
 }
 

@@ -187,6 +187,70 @@ final class MissionControlTip {
     }
 }
 
+/// The Desktop's name in the middle of the screen for a moment after a switch.
+/// One window that joins every Space, reused for each switch.
+@MainActor
+final class SwitchHUD {
+    private var window: NSWindow?
+    private var hide: DispatchWorkItem?
+
+    func show(_ name: String, color: NSColor?) {
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
+        guard let screen else { return }
+        let size = NSSize(width: 480, height: 120)
+        let frame = NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.midY - size.height / 2,
+                           width: size.width, height: size.height)
+        let window = self.window ?? makeWindow()
+        (window.contentView as? NSHostingView<HUDView>)?.rootView = HUDView(name: name, color: color.map(Color.init(nsColor:)))
+        window.setFrame(frame, display: true)
+        window.alphaValue = 1
+        window.orderFrontRegardless()
+        NSAccessibility.post(element: window, notification: .announcementRequested,
+                             userInfo: [.announcement: name, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+
+        hide?.cancel()
+        let fade = DispatchWorkItem { [weak window] in
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.25
+                window?.animator().alphaValue = 0
+            }
+        }
+        hide = fade
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: fade)
+    }
+
+    private func makeWindow() -> NSWindow {
+        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.ignoresMouseEvents = true
+        window.level = .statusBar
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        let host = NSHostingView(rootView: HUDView(name: "", color: nil))
+        host.sizingOptions = []
+        window.contentView = host
+        self.window = window
+        return window
+    }
+}
+
+struct HUDView: View {
+    let name: String
+    let color: Color?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle().fill(color ?? .secondary).frame(width: 14, height: 14)
+            Text(name).font(.system(size: 34, weight: .semibold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.4)
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 18)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 struct TipView: View {
     var body: some View {
         Label("Drag a Desktop in the bar at the top to move it. Petal’s list follows.", systemImage: "arrow.up")
