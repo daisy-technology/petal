@@ -67,22 +67,49 @@ public struct Label: Codable, Equatable {
     }
 }
 
-/// Names and colors keyed by Space uuid, stored in UserDefaults.
+/// Names and colors keyed by Space uuid, stored in `labels.json`, the same
+/// file the `petal` command line tool writes. Petal 0.1 kept them in UserDefaults;
+/// that copy is read once to fill a missing file and left in place.
 public final class Labels {
     public static let maxLength = 32
-    private static let key = "labels"
-    private static let orderKey = "order"
+    private static let legacyKey = "labels"
 
+    /// `~/Library/Application Support/Petal/labels.json`.
+    public static var defaultFile: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Petal/labels.json")
+    }
+
+    public let file: URL
     private let defaults: UserDefaults
-    public private(set) var all: [String: Label]
-    /// Petal's own menu order, by uuid. Mission Control's order can't be changed.
-    public private(set) var order: [String]
+    public private(set) var all: [String: Label] = [:]
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, file: URL = Labels.defaultFile) {
         self.defaults = defaults
-        let data = defaults.data(forKey: Self.key)
-        all = data.flatMap { try? JSONDecoder().decode([String: Label].self, from: $0) } ?? [:]
-        order = defaults.stringArray(forKey: Self.orderKey) ?? []
+        self.file = file
+        // Petal 0.1.0 beta 1 kept its own menu order; the menu now follows Mission Control.
+        defaults.removeObject(forKey: "order")
+        if let stored = Self.read(file) {
+            all = stored
+        } else {
+            if FileManager.default.fileExists(atPath: file.path) {
+                // Unreadable: set it aside rather than write over someone's names.
+                let aside = file.deletingPathExtension().appendingPathExtension("unreadable.json")
+                try? FileManager.default.removeItem(at: aside)
+                try? FileManager.default.moveItem(at: file, to: aside)
+            }
+            all = defaults.data(forKey: Self.legacyKey).flatMap(Self.decode) ?? [:]
+            if !all.isEmpty { save() }
+        }
+    }
+
+    /// Picks up changes another process (the command line tool) made to the file.
+    /// Returns true when something changed.
+    @discardableResult
+    public func reload() -> Bool {
+        guard let stored = Self.read(file), stored != all else { return false }
+        all = stored
+        return true
     }
 
     public func name(for desktop: Desktop) -> String {
@@ -114,47 +141,21 @@ public final class Labels {
         update(uuid) { $0.color = nil }
     }
 
-    /// Desktops in the user's order. Ones never moved keep Mission Control order, after the moved ones.
-    public func ordered(_ desktops: [Desktop]) -> [Desktop] {
-        let rank = Dictionary(order.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
-        return desktops.enumerated().sorted { a, b in
-            switch (rank[a.element.uuid], rank[b.element.uuid]) {
-            case let (x?, y?): x < y
-            case (.some, nil): true
-            case (nil, .some): false
-            case (nil, nil): a.offset < b.offset
-            }
-        }.map(\.element)
-    }
-
-    /// Moves a Desktop within its display's list. Other displays keep their order.
-    public func move(_ uuid: String, to index: Int, within group: [Desktop]) {
-        var uuids = ordered(group).map(\.uuid)
-        guard let from = uuids.firstIndex(of: uuid) else { return }
-        uuids.remove(at: from)
-        uuids.insert(uuid, at: min(max(index, 0), uuids.count))
-        let inGroup = Set(uuids)
-        order = order.filter { !inGroup.contains($0) } + uuids
-        defaults.set(order, forKey: Self.orderKey)
-    }
-
     /// Forgets Desktops that no longer exist. An empty set means the Space list
     /// couldn't be read, so nothing is removed.
     public func prune(keeping uuids: Set<String>) {
         guard !uuids.isEmpty else { return }
+        reload()
         let kept = all.filter { uuids.contains($0.key) }
         if kept.count != all.count {
             all = kept
             save()
         }
-        let keptOrder = order.filter(uuids.contains)
-        if keptOrder.count != order.count {
-            order = keptOrder
-            defaults.set(order, forKey: Self.orderKey)
-        }
     }
 
     private func update(_ uuid: String, _ change: (inout Label) -> Void) {
+        // Read first so a name set from the command line a moment ago isn't written over.
+        reload()
         var label = all[uuid] ?? Label()
         change(&label)
         all[uuid] = label.isEmpty ? nil : label
@@ -162,8 +163,20 @@ public final class Labels {
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(all) {
-            defaults.set(data, forKey: Self.key)
+        guard let data = try? JSONEncoder().encode(all) else { return }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+        } catch {
+            NSLog("Petal: can't save names to \(file.path): \(error.localizedDescription)")
         }
+    }
+
+    private static func read(_ file: URL) -> [String: Label]? {
+        (try? Data(contentsOf: file)).flatMap(decode)
+    }
+
+    private static func decode(_ data: Data) -> [String: Label]? {
+        try? JSONDecoder().decode([String: Label].self, from: data)
     }
 }

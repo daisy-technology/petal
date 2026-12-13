@@ -70,12 +70,35 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Shows the Desktop's name in the middle of the screen for a moment after each switch.
+    @Published var showHUD: Bool {
+        didSet { UserDefaults.standard.set(showHUD, forKey: "showHUD") }
+    }
+
     @Published var nameSize: Double {
         didSet {
             UserDefaults.standard.set(nameSize, forKey: "nameSize")
             syncOverlays()
         }
     }
+    @Published var nameFont: NameFont {
+        didSet {
+            UserDefaults.standard.set(nameFont.raw, forKey: "nameFont")
+            syncOverlays()
+            playTransitionPreview()
+        }
+    }
+    @Published var namePosition: NamePosition {
+        didSet {
+            UserDefaults.standard.set(namePosition.rawValue, forKey: "namePosition")
+            syncOverlays()
+            playTransitionPreview()
+        }
+    }
+    /// Fonts imported or downloaded, registered for Petal at launch.
+    @Published private(set) var addedFonts: [FontLibrary.Added] = []
+    /// What happened to the last font being added: nil, "Downloading…", or why it failed.
+    @Published private(set) var fontStatus: String?
     @Published var nameTransition: NameTransition {
         didSet { UserDefaults.standard.set(nameTransition.rawValue, forKey: "nameTransition") }
     }
@@ -83,7 +106,12 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(nameTransitionDuration, forKey: "nameTransitionDuration") }
     }
     private var previewEnd: DispatchWorkItem?
+    private var settleRead: DispatchWorkItem?
     private let stage = NameStage()
+    private let tip = MissionControlTip()
+    private let hud = SwitchHUD()
+    private let barLabels = MissionControlLabels()
+    private var labelsWatch: DispatchSourceFileSystemObject?
     /// True while the size slider is held: the name comes in front of the windows so you see it change.
     private var previewingName = false
 
@@ -94,26 +122,77 @@ final class AppModel: ObservableObject {
     private var observers: [NSObjectProtocol] = []
 
     init() {
+        // Two copies draw every name twice. The newest launch stays, so opening an
+        // updated Petal replaces the one already running.
+        if let id = Bundle.main.bundleIdentifier {
+            for other in NSRunningApplication.runningApplications(withBundleIdentifier: id) where other != .current {
+                other.terminate()
+            }
+        }
         showEdge = UserDefaults.standard.object(forKey: "showEdge") as? Bool ?? true
         showName = UserDefaults.standard.object(forKey: "showName") as? Bool ?? true
+        showHUD = UserDefaults.standard.object(forKey: "showHUD") as? Bool ?? true
         let size = UserDefaults.standard.double(forKey: "nameSize")
         nameSize = NameOverlay.sizes.contains(size) ? size : NameOverlay.defaultSize
+        let fonts = FontLibrary.loadAll()
+        addedFonts = fonts
+        nameFont = NameFont.load(UserDefaults.standard.string(forKey: "nameFont"), available: Set(fonts.map(\.postScriptName)))
+        namePosition = NamePosition.load(UserDefaults.standard.string(forKey: "namePosition"))
         nameTransition = NameTransition.load(UserDefaults.standard.string(forKey: "nameTransition"))
         nameTransitionDuration = NameTransition.clampDuration(UserDefaults.standard.double(forKey: "nameTransitionDuration"))
         let onChange: @Sendable (Notification) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+            MainActor.assumeIsolated { self?.refreshSettling() }
+        }
+        let onSwitch: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refreshSettling()
+                if self.showHUD, self.missionControl?.isOpen != true, self.active != nil {
+                    self.hud.show(self.title, color: self.activeColor?.nsColor)
+                }
+            }
         }
         observers = [
             NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: onChange),
+                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: onSwitch),
             NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: onChange),
         ]
         // On the wallpaper the name hides behind big windows; while Mission Control
         // is open it sits above them, so every Desktop shows which one it is.
         names.onRise = { [stage] style, seconds in stage.play(style, duration: seconds) }
-        missionControl = MissionControlWatcher { [weak self] _ in self?.placeNames() }
+        missionControl = MissionControlWatcher { [weak self] open in
+            guard let self else { return }
+            self.placeNames()
+            if open { self.barLabels.start() } else { self.barLabels.stop() }
+            if !open {
+                self.tip.hide()
+                // Desktops may have been dragged into a new order, or closed.
+                self.refreshSettling()
+            }
+        }
         refresh()
+        watchLabels()
+    }
+
+    /// The `petal` command line tool writes the same file; follow it live.
+    /// Watches the folder because the file is replaced, not edited, on every save.
+    private func watchLabels() {
+        let folder = labels.file.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let fd = open(folder.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: .write, queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.labels.reload() else { return }
+                self.objectWillChange.send()
+                self.syncOverlays()
+            }
+        }
+        source.setCancelHandler { close(fd) }
+        source.resume()
+        labelsWatch = source
     }
 
     var active: Desktop? { snapshot.desktop(id64: activeID) }
@@ -124,7 +203,7 @@ final class AppModel: ObservableObject {
     var displays: [(id: String, desktops: [Desktop])] {
         var order: [String] = []
         var groups: [String: [Desktop]] = [:]
-        for desktop in labels.ordered(snapshot.desktops) {
+        for desktop in snapshot.desktops {
             if groups[desktop.display] == nil { order.append(desktop.display) }
             groups[desktop.display, default: []].append(desktop)
         }
@@ -137,6 +216,18 @@ final class AppModel: ObservableObject {
         activeID = read.activeID
         labels.prune(keeping: Set(snapshot.desktops.map(\.uuid)))
         syncOverlays()
+    }
+
+    /// Reads now and again a moment later. A closed Desktop's name window is moved
+    /// onto the one you're on, and the Dock can still list the closed Desktop for a
+    /// beat after Mission Control closes, so a single read would keep that window.
+    private func refreshSettling() {
+        refresh()
+        settleRead?.cancel()
+        let again = DispatchWorkItem { [weak self] in self?.refresh() }
+        settleRead = again
+        // ponytail: fixed 1 s wait; poll the Space list while Mission Control is open if the Dock ever lags longer.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: again)
     }
 
     func rename(_ desktop: Desktop, to name: String) {
@@ -157,9 +248,11 @@ final class AppModel: ObservableObject {
         syncOverlays()
     }
 
-    func move(_ desktop: Desktop, to index: Int) {
-        objectWillChange.send()
-        labels.move(desktop.uuid, to: index, within: snapshot.desktops.filter { $0.display == desktop.display })
+    /// macOS has no way for an app to move a Desktop, so Petal opens Mission Control
+    /// with a tip; you drag the Desktop in its top bar and Petal's list follows when it closes.
+    func reorderInMissionControl() {
+        tip.show()
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app"))
     }
 
     /// Starts switching to `desktop`. Returns true when the menu should close.
@@ -202,6 +295,42 @@ final class AppModel: ObservableObject {
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
+    func addGoogleFont(_ family: String) {
+        fontStatus = "Downloading \(family.trimmingCharacters(in: .whitespaces))…"
+        Task {
+            do {
+                use(try await FontLibrary.addGoogle(family: family))
+            } catch {
+                fontStatus = error.localizedDescription
+            }
+        }
+    }
+
+    /// Opens a file picker for a .ttf, .otf or .ttc. The menu closes while it's open.
+    func importFont() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.font]
+        panel.message = "Choose a font for your Desktop names"
+        NSApp.activate()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            use(try FontLibrary.importFile(url))
+        } catch {
+            fontStatus = error.localizedDescription
+        }
+    }
+
+    private func use(_ font: FontLibrary.Added) {
+        fontStatus = nil
+        if !addedFonts.contains(font) {
+            addedFonts.append(font)
+            addedFonts.sort { $0.family.localizedStandardCompare($1.family) == .orderedAscending }
+        }
+        nameFont = .custom(postScriptName: font.postScriptName)
+    }
+
+    func clearFontStatus() { fontStatus = nil }
+
     func previewName(_ on: Bool) {
         previewEnd?.cancel()
         previewingName = on
@@ -234,8 +363,13 @@ final class AppModel: ObservableObject {
         for desktop in snapshot.desktops {
             let tint = labels.color(for: desktop.uuid)
             if showEdge, let tint { edge[desktop.uuid] = AnyView(EdgeOverlay(color: tint.color)) }
-            if showName { name[desktop.uuid] = AnyView(NameOverlay(name: labels.name(for: desktop), color: tint?.color, size: nameSize, stage: stage)) }
+            if showName { name[desktop.uuid] = AnyView(NameOverlay(name: labels.name(for: desktop), color: tint?.color, size: nameSize,
+                                                                     font: nameFont, position: namePosition, stage: stage)) }
         }
+        barLabels.snapshot = snapshot
+        barLabels.names = Dictionary(uniqueKeysWithValues: snapshot.desktops.map {
+            ($0.uuid, (labels.name(for: $0), labels.color(for: $0.uuid)?.color))
+        })
         edges.sync(edge, current: snapshot.current)
         names.sync(name, current: snapshot.current)
     }
