@@ -486,7 +486,8 @@ final class UpdateTests: XCTestCase {
         [
          {"tag_name":"v0.4.0","draft":true,"prerelease":false,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.4.0","assets":[]},
          {"tag_name":"v0.3.0-beta.1","draft":false,"prerelease":true,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.3.0-beta.1",
-          "assets":[{"name":"Petal.zip","browser_download_url":"https://github.com/daisy-technology/petal/releases/download/v0.3.0-beta.1/Petal.zip"}]},
+          "assets":[{"name":"Petal.zip","browser_download_url":"https://github.com/daisy-technology/petal/releases/download/v0.3.0-beta.1/Petal.zip"},
+                    {"name":"Petal.zip.sha256","browser_download_url":"https://github.com/daisy-technology/petal/releases/download/v0.3.0-beta.1/Petal.zip.sha256"}]},
          {"tag_name":"v0.2.1","draft":false,"prerelease":false,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.2.1","assets":[]},
          {"tag_name":"v9.0.0","draft":false,"prerelease":false,"html_url":"https://evil.example/petal","assets":[]},
          {"tag_name":"v0.2.0-beta.1","draft":false,"prerelease":true,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.2.0-beta.1","assets":[]}
@@ -498,10 +499,23 @@ final class UpdateTests: XCTestCase {
         let beta = Updates.newer(than: v("0.2.0-beta.1"), in: list)
         XCTAssertEqual(beta?.version.description, "0.3.0-beta.1")
         XCTAssertEqual(beta?.download?.lastPathComponent, "Petal.zip")
+        XCTAssertEqual(beta?.checksum?.lastPathComponent, "Petal.zip.sha256")
         let stable = Updates.newer(than: v("0.2.0"), in: list)
         XCTAssertEqual(stable?.version.description, "0.2.1")
         XCTAssertNil(stable?.download)
+        XCTAssertNil(stable?.checksum)
         XCTAssertNil(Updates.newer(than: v("0.3.0"), in: list))
         XCTAssertNil(Updates.newer(than: v("0.2.0"), in: Data("{\"message\":\"rate limited\"}".utf8)))
+    }
+
+    // T-41
+    func testChecksumListing() {
+        let hash = String(repeating: "ab", count: 32)
+        let listing = "\(hash.uppercased())  dist/Petal.zip\n\(String(repeating: "0", count: 64))  dist/petal-macos\n"
+        XCTAssertEqual(Updates.sha256(of: "Petal.zip", in: listing), hash)
+        XCTAssertEqual(Updates.sha256(of: "Petal.zip", in: "\(hash) *Petal.zip"), hash)
+        XCTAssertNil(Updates.sha256(of: "Petal.zip", in: "\(hash)  dist/NotPetal.zip"))
+        XCTAssertNil(Updates.sha256(of: "Petal.zip", in: "abc123  dist/Petal.zip"))
+        XCTAssertNil(Updates.sha256(of: "Petal.zip", in: ""))
     }
 }

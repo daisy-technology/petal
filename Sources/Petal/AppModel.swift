@@ -84,7 +84,7 @@ final class AppModel: ObservableObject {
     }
     @Published private(set) var accessibilityOn = AXIsProcessTrusted()
 
-    enum UpdateState: Equatable { case idle, checking, upToDate, available(Updates.Release), failed }
+    enum UpdateState: Equatable { case idle, checking, upToDate, available(Updates.Release), installing, failed }
     @Published private(set) var update = UpdateState.idle
     /// Asks GitHub once a day whether a newer Petal is out.
     @Published var checkUpdatesAutomatically: Bool {
@@ -204,7 +204,7 @@ final class AppModel: ObservableObject {
     /// Asks GitHub's release list for anything newer than this build. A build with no
     /// version (run from `swift build`) has nothing to compare and stays quiet.
     func checkForUpdates() {
-        guard update != .checking, let current = Self.version.flatMap(Version.init) else { return }
+        guard update != .checking, update != .installing, let current = Self.version.flatMap(Version.init) else { return }
         update = .checking
         Task {
             var request = URLRequest(url: Updates.releasesURL)
@@ -217,9 +217,35 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func downloadUpdate() {
+    /// Downloads the new Petal.zip, installs it over this copy and reopens Petal; the new copy
+    /// quits this one on launch. If anything fails, the download opens in the browser as before.
+    func installUpdate() {
         guard case .available(let release) = update else { return }
-        NSWorkspace.shared.open(release.download ?? release.page)
+        guard let zip = release.download, let sums = release.checksum,
+              let bundleID = Bundle.main.bundleIdentifier
+        else { NSWorkspace.shared.open(release.download ?? release.page); return }
+        update = .installing
+        let app = Bundle.main.bundleURL
+        Task {
+            do {
+                let session = URLSession(configuration: .ephemeral)
+                let (listing, sumsResponse) = try await session.data(from: sums)
+                guard (sumsResponse as? HTTPURLResponse)?.statusCode == 200,
+                      let expected = Updates.sha256(of: "Petal.zip", in: String(decoding: listing, as: UTF8.self))
+                else { throw Installer.Failure.checksum }
+                let (file, zipResponse) = try await session.download(from: zip)
+                defer { try? FileManager.default.removeItem(at: file) }
+                guard (zipResponse as? HTTPURLResponse)?.statusCode == 200 else { throw Installer.Failure.checksum }
+                try await Task.detached { try Installer.install(zip: file, sha256: expected, bundleID: bundleID, over: app) }.value
+                let relaunch = NSWorkspace.OpenConfiguration()
+                relaunch.createsNewApplicationInstance = true
+                _ = try await NSWorkspace.shared.openApplication(at: app, configuration: relaunch)
+            } catch {
+                NSLog("Petal: update failed: \(error)")
+                update = .available(release)
+                NSWorkspace.shared.open(zip)
+            }
+        }
     }
 
     /// The `petal` command line tool writes the same file; follow it live.
