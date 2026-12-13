@@ -310,17 +310,34 @@ struct BarLabel: View {
     /// Mission Control highlights the Desktop you're on; keep that visible.
     let isCurrent: Bool
 
+    @Environment(\.colorScheme) private var scheme
+
+    /// Wide enough to hide Mission Control's own highlight under a short name.
+    private static let minWidth: CGFloat = 84
+
+    /// The name's own width plus padding and dot, at least `minWidth`, at most the gap.
+    private var fitted: CGFloat {
+        let text = (name as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .medium)]).width
+        let natural = ceil(text) + 24 + (color == nil ? 0 : 14)
+        return min(max(natural, Self.minWidth), max(width, 0))
+    }
+
     var body: some View {
+        let dark = scheme == .dark
         HStack(spacing: 6) {
             if let color { Circle().fill(color).frame(width: 8, height: 8) }
             Text(name).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
         }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 8)
-        .frame(width: max(width, 0), height: 28)
+        .foregroundStyle(dark ? Color.white : Color.black.opacity(0.85))
+        .padding(.horizontal, 12)
+        .frame(width: fitted, height: 28)
+        // Opaque, so the "Desktop N" underneath doesn't show through; the current Desktop stands out.
+        .background(Color(white: dark ? (isCurrent ? 0.36 : 0.16) : (isCurrent ? 1 : 0.86)),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .strokeBorder(Color.primary.opacity(isCurrent ? 0.18 : 0.08), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.18), radius: 2, y: 1)
         .animation(Metrics.spring, value: width)
-        // Opaque, so the "Desktop N" underneath doesn't show through.
-        .background(Color(white: isCurrent ? 0.42 : 0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityHidden(true)
     }
@@ -358,91 +375,6 @@ final class MissionControlTip {
     func hide() {
         window?.orderOut(nil)
         window = nil
-    }
-}
-
-/// The Desktop's name in the middle of the screen for a moment after a switch.
-/// One window that joins every Space, reused for each switch. It grows in from 94%
-/// and goes back out the same way; switching again while it shows just swaps the name.
-@MainActor
-final class SwitchHUD {
-    private var window: NSWindow?
-    private let state = HUDState()
-    private var hide: DispatchWorkItem?
-
-    func show(_ name: String, color: NSColor?) {
-        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
-        guard let screen else { return }
-        let size = NSSize(width: 480, height: 120)
-        let window = self.window ?? makeWindow()
-        window.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.midY - size.height / 2,
-                               width: size.width, height: size.height), display: false)
-        window.orderFrontRegardless()
-
-        let change = { self.state.name = name; self.state.color = color.map(Color.init(nsColor:)) }
-        if state.visible { withAnimation(.easeOut(duration: 0.15), change) } else { change() }
-        withAnimation(Metrics.spring) { state.visible = true }
-        NSAccessibility.post(element: window, notification: .announcementRequested,
-                             userInfo: [.announcement: name, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
-
-        hide?.cancel()
-        let out = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            withAnimation(.easeIn(duration: 0.2)) { self.state.visible = false }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-                if self?.state.visible == false { self?.window?.orderOut(nil) }
-            }
-        }
-        hide = out
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: out)
-    }
-
-    private func makeWindow() -> NSWindow {
-        let window = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.level = .statusBar
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: HUDView(state: state))
-        host.sizingOptions = []
-        window.contentView = host
-        self.window = window
-        return window
-    }
-}
-
-@MainActor
-final class HUDState: ObservableObject {
-    @Published var name = ""
-    @Published var color: Color?
-    @Published var visible = false
-}
-
-struct HUDView: View {
-    @ObservedObject var state: HUDState
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Circle().fill(state.color ?? .secondary).frame(width: 14, height: 14)
-            Text(state.name)
-                .font(.system(size: 34, weight: .semibold, design: .rounded))
-                .tracking(-0.4)
-                .lineLimit(1)
-                .minimumScaleFactor(0.4)
-                .contentTransition(.opacity)
-        }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 18)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
-        .opacity(state.visible ? 1 : 0)
-        // Reduce Motion: fade only.
-        .scaleEffect(state.visible || reduceMotion ? 1 : 0.94)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
