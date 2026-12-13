@@ -70,10 +70,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Shows the Desktop's name in the middle of the screen for a moment after each switch.
-    @Published var showHUD: Bool {
-        didSet { UserDefaults.standard.set(showHUD, forKey: "showHUD") }
-    }
     /// Cover Mission Control's "Desktop N" labels with the names. Needs Accessibility to find them.
     @Published var showBarLabels: Bool {
         didSet { UserDefaults.standard.set(showBarLabels, forKey: "showBarLabels") }
@@ -129,7 +125,6 @@ final class AppModel: ObservableObject {
     private var settleRead: DispatchWorkItem?
     private let stage = NameStage()
     private let tip = MissionControlTip()
-    private let hud = SwitchHUD()
     private let barLabels = MissionControlLabels()
     private var labelsWatch: DispatchSourceFileSystemObject?
     /// True while the size slider is held: the name comes in front of the windows so you see it change.
@@ -151,7 +146,6 @@ final class AppModel: ObservableObject {
         }
         showEdge = UserDefaults.standard.object(forKey: "showEdge") as? Bool ?? true
         showName = UserDefaults.standard.object(forKey: "showName") as? Bool ?? true
-        showHUD = UserDefaults.standard.object(forKey: "showHUD") as? Bool ?? true
         showBarLabels = UserDefaults.standard.object(forKey: "showBarLabels") as? Bool ?? true
         checkUpdatesAutomatically = UserDefaults.standard.object(forKey: "checkUpdatesAutomatically") as? Bool ?? true
         let size = UserDefaults.standard.double(forKey: "nameSize")
@@ -165,18 +159,9 @@ final class AppModel: ObservableObject {
         let onChange: @Sendable (Notification) -> Void = { [weak self] _ in
             MainActor.assumeIsolated { self?.refreshSettling() }
         }
-        let onSwitch: @Sendable (Notification) -> Void = { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                self.refreshSettling()
-                if self.showHUD, self.missionControl?.isOpen != true, self.active != nil {
-                    self.hud.show(self.title, color: self.activeColor?.nsColor)
-                }
-            }
-        }
         observers = [
             NSWorkspace.shared.notificationCenter.addObserver(
-                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: onSwitch),
+                forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: onChange),
             NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main, using: onChange),
         ]
@@ -277,10 +262,24 @@ final class AppModel: ObservableObject {
     private func refreshSettling() {
         refresh()
         settleRead?.cancel()
-        let again = DispatchWorkItem { [weak self] in self?.refresh() }
+        let again = DispatchWorkItem { [weak self] in self?.settle(step: 0) }
         settleRead = again
-        // ponytail: fixed 1 s wait; poll the Space list while Mission Control is open if the Dock ever lags longer.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: again)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleSteps[0], execute: again)
+    }
+
+    /// The Dock updates its Space list a beat after a switch, a new Desktop's even later.
+    /// Re-reading at these moments puts a new Desktop's name and edge up within about
+    /// 0.1 s of the list catching up, where one read after 1 s left it bare for that second.
+    private static let settleSteps: [TimeInterval] = [0.08, 0.15, 0.25, 0.4, 0.6, 1.0]
+
+    private func settle(step: Int) {
+        guard settleRead?.isCancelled == false else { return }
+        refresh()
+        let next = step + 1
+        guard next < Self.settleSteps.count else { return }
+        let again = DispatchWorkItem { [weak self] in self?.settle(step: next) }
+        settleRead = again
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.settleSteps[next] - Self.settleSteps[step], execute: again)
     }
 
     func rename(_ desktop: Desktop, to name: String) {

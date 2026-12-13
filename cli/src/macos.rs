@@ -25,7 +25,7 @@ pub fn number(displays: &[Display]) -> Vec<Desk> {
 
 pub fn apply(_index: usize, _name: Option<&str>) -> Result<String, String> {
     Ok("macOS has no API for Mission Control's labels; Petal.app shows this name in the menu bar, \
-        on switch and over Mission Control."
+        on the wallpaper and over Mission Control."
         .into())
 }
 

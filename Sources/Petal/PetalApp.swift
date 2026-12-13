@@ -140,7 +140,6 @@ struct MenuView: View {
                 .padding(.bottom, 4)
                 .transition(.opacity)
             }
-            SettingRow(title: "When switching", isOn: $model.showHUD)
             SettingRow(title: "Mission Control labels", isOn: Binding(
                 get: { model.showBarLabels },
                 set: { model.setBarLabels($0) }))
