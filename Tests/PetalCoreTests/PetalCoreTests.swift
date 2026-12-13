@@ -463,3 +463,45 @@ final class GoogleCatalogTests: XCTestCase {
         XCTAssertTrue(GoogleFonts.search("zzz", in: families).isEmpty)
     }
 }
+
+final class UpdateTests: XCTestCase {
+    private func v(_ s: String) -> Version { Version(s)! }
+
+    // T-39
+    func testVersionOrder() {
+        XCTAssertLessThan(v("0.2.0-beta.1"), v("0.2.0-beta.2"))
+        XCTAssertLessThan(v("0.2.0-beta.2"), v("0.2.0-beta.10"))
+        XCTAssertLessThan(v("0.2.0-beta.9"), v("0.2.0"))
+        XCTAssertLessThan(v("0.2.0"), v("v0.10.0"))
+        XCTAssertLessThan(v("0.2.0-alpha"), v("0.2.0-beta"))
+        XCTAssertEqual(v("v1.2"), v("1.2.0"))
+        XCTAssertEqual(v("1.0.0+build7").description, "1.0.0")
+        XCTAssertNil(Version("latest"))
+        XCTAssertNil(Version("1.2.3.4"))
+        XCTAssertNil(Version("1.-2.0"))
+        XCTAssertNil(Version("1.2.0-"))
+    }
+
+    private let list = Data(#"""
+        [
+         {"tag_name":"v0.4.0","draft":true,"prerelease":false,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.4.0","assets":[]},
+         {"tag_name":"v0.3.0-beta.1","draft":false,"prerelease":true,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.3.0-beta.1",
+          "assets":[{"name":"Petal.zip","browser_download_url":"https://github.com/daisy-technology/petal/releases/download/v0.3.0-beta.1/Petal.zip"}]},
+         {"tag_name":"v0.2.1","draft":false,"prerelease":false,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.2.1","assets":[]},
+         {"tag_name":"v9.0.0","draft":false,"prerelease":false,"html_url":"https://evil.example/petal","assets":[]},
+         {"tag_name":"v0.2.0-beta.1","draft":false,"prerelease":true,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.2.0-beta.1","assets":[]}
+        ]
+        """#.utf8)
+
+    // T-40
+    func testNewerRelease() {
+        let beta = Updates.newer(than: v("0.2.0-beta.1"), in: list)
+        XCTAssertEqual(beta?.version.description, "0.3.0-beta.1")
+        XCTAssertEqual(beta?.download?.lastPathComponent, "Petal.zip")
+        let stable = Updates.newer(than: v("0.2.0"), in: list)
+        XCTAssertEqual(stable?.version.description, "0.2.1")
+        XCTAssertNil(stable?.download)
+        XCTAssertNil(Updates.newer(than: v("0.3.0"), in: list))
+        XCTAssertNil(Updates.newer(than: v("0.2.0"), in: Data("{\"message\":\"rate limited\"}".utf8)))
+    }
+}
