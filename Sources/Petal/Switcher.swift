@@ -11,6 +11,17 @@ enum Switcher {
     }
 
     static func isTrusted(prompt: Bool) -> Bool {
+        if AXIsProcessTrusted() { return true }
+        guard prompt else { return false }
+        // An ad-hoc signed build has a new signature each time, so an earlier grant stays listed
+        // (and switched on) in Settings but no longer applies. Clear it so macOS asks afresh.
+        if let id = Bundle.main.bundleIdentifier {
+            let reset = Process()
+            reset.executableURL = URL(fileURLWithPath: "/usr/bin/tccutil")
+            reset.arguments = ["reset", "Accessibility", id]
+            try? reset.run()
+            reset.waitUntilExit()
+        }
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         return AXIsProcessTrustedWithOptions([key: prompt] as CFDictionary)
     }
