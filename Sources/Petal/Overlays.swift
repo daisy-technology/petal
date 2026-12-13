@@ -235,7 +235,8 @@ final class MissionControlLabels {
                 // As wide as the gap to the nearest label, so neighbours never overlap.
                 let gaps = [index > 0 ? center.x - labels[index - 1].x : nil,
                             index + 1 < labels.count ? labels[index + 1].x - center.x : nil].compactMap { $0 }
-                let width = min(gaps.min() ?? Self.size.width, Self.size.width) - 6
+                // 2 pt short of the next label: wide enough to hide Mission Control's own highlight.
+                let width = min(gaps.min() ?? Self.size.width, Self.size.width) - 2
                 if used == windows.count { windows.append(Self.makeWindow()) }
                 let window = windows[used]
                 (window.contentView as? NSHostingView<BarLabel>)?.rootView = BarLabel(name: label.name, color: label.color, width: width,
@@ -277,8 +278,9 @@ final class MissionControlLabels {
             let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
             if attribute(element, kAXRoleAttribute) as? String == kAXListRole {
                 let titled = children.filter { attribute($0, kAXTitleAttribute) as? String != nil }
-                // shortcut: the label sits 53 pt below the AX position, measured on macOS 27.3; re-measure if the bar's layout changes.
-                let centers = titled.compactMap(position).map { NSPoint(x: $0.x, y: top - ($0.y + 53)) }
+                // shortcut: the label's highlight is centered 52 pt below the AX position (74 × 24 pt for
+                // "Desktop"), measured on macOS 27.3; re-measure if the bar's layout changes.
+                let centers = titled.compactMap(position).map { NSPoint(x: $0.x, y: top - ($0.y + 52)) }
                 if !centers.isEmpty { bars.append(centers) }
                 return
             }
@@ -315,7 +317,7 @@ struct BarLabel: View {
         }
         .foregroundStyle(.white)
         .padding(.horizontal, 8)
-        .frame(width: max(width, 0), height: 24)
+        .frame(width: max(width, 0), height: 28)
         .animation(Metrics.spring, value: width)
         // Opaque, so the "Desktop N" underneath doesn't show through.
         .background(Color(white: isCurrent ? 0.42 : 0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
