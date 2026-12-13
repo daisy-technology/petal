@@ -74,6 +74,26 @@ final class AppModel: ObservableObject {
     @Published var showHUD: Bool {
         didSet { UserDefaults.standard.set(showHUD, forKey: "showHUD") }
     }
+    /// Cover Mission Control's "Desktop N" labels with the names. Needs Accessibility to find them.
+    @Published var showBarLabels: Bool {
+        didSet { UserDefaults.standard.set(showBarLabels, forKey: "showBarLabels") }
+    }
+    @Published private(set) var accessibilityOn = AXIsProcessTrusted()
+
+    enum UpdateState: Equatable { case idle, checking, upToDate, available(Updates.Release), failed }
+    @Published private(set) var update = UpdateState.idle
+    /// Asks GitHub once a day whether a newer Petal is out.
+    @Published var checkUpdatesAutomatically: Bool {
+        didSet {
+            UserDefaults.standard.set(checkUpdatesAutomatically, forKey: "checkUpdatesAutomatically")
+            checkIfDue()
+        }
+    }
+    /// The full version, beta suffix included, which `package.sh` stamps as PetalVersion.
+    static let version = (Bundle.main.object(forInfoDictionaryKey: "PetalVersion") as? String)
+        ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+    private var updateTimer: Timer?
+    let googleFonts = GoogleCatalog()
 
     @Published var nameSize: Double {
         didSet {
@@ -132,6 +152,8 @@ final class AppModel: ObservableObject {
         showEdge = UserDefaults.standard.object(forKey: "showEdge") as? Bool ?? true
         showName = UserDefaults.standard.object(forKey: "showName") as? Bool ?? true
         showHUD = UserDefaults.standard.object(forKey: "showHUD") as? Bool ?? true
+        showBarLabels = UserDefaults.standard.object(forKey: "showBarLabels") as? Bool ?? true
+        checkUpdatesAutomatically = UserDefaults.standard.object(forKey: "checkUpdatesAutomatically") as? Bool ?? true
         let size = UserDefaults.standard.double(forKey: "nameSize")
         nameSize = NameOverlay.sizes.contains(size) ? size : NameOverlay.defaultSize
         let fonts = FontLibrary.loadAll()
@@ -164,7 +186,7 @@ final class AppModel: ObservableObject {
         missionControl = MissionControlWatcher { [weak self] open in
             guard let self else { return }
             self.placeNames()
-            if open { self.barLabels.start() } else { self.barLabels.stop() }
+            if open, self.showBarLabels { self.barLabels.start() } else { self.barLabels.stop() }
             if !open {
                 self.tip.hide()
                 // Desktops may have been dragged into a new order, or closed.
@@ -173,6 +195,37 @@ final class AppModel: ObservableObject {
         }
         refresh()
         watchLabels()
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkIfDue() }
+        }
+        checkIfDue()
+    }
+
+    private func checkIfDue() {
+        guard checkUpdatesAutomatically else { return }
+        let last = UserDefaults.standard.object(forKey: "lastUpdateCheck") as? Date ?? .distantPast
+        if Date().timeIntervalSince(last) > 24 * 3600 { checkForUpdates() }
+    }
+
+    /// Asks GitHub's release list for anything newer than this build. A build with no
+    /// version (run from `swift build`) has nothing to compare and stays quiet.
+    func checkForUpdates() {
+        guard update != .checking, let current = Self.version.flatMap(Version.init) else { return }
+        update = .checking
+        Task {
+            var request = URLRequest(url: Updates.releasesURL)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            guard let (data, response) = try? await URLSession(configuration: .ephemeral).data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200
+            else { update = .failed; return }
+            UserDefaults.standard.set(Date(), forKey: "lastUpdateCheck")
+            update = Updates.newer(than: current, in: data).map { .available($0) } ?? .upToDate
+        }
+    }
+
+    func downloadUpdate() {
+        guard case .available(let release) = update else { return }
+        NSWorkspace.shared.open(release.download ?? release.page)
     }
 
     /// The `petal` command line tool writes the same file; follow it live.
@@ -239,7 +292,12 @@ final class AppModel: ObservableObject {
     func toggleColor(_ desktop: Desktop, _ swatch: Swatch) {
         objectWillChange.send()
         labels.toggleColor(desktop.uuid, swatch)
-        syncOverlays()
+        colorChosen(desktop)
+    }
+
+    /// A color only shows on screen through the edge, so choosing one turns the edge on.
+    private func colorChosen(_ desktop: Desktop) {
+        if labels.color(for: desktop.uuid) != nil, !showEdge { showEdge = true } else { syncOverlays() }
     }
 
     func clearColor(_ desktop: Desktop) {
@@ -277,13 +335,20 @@ final class AppModel: ObservableObject {
     }
 
     func recheckAccess() {
-        if needsAccessibility, Switcher.isTrusted(prompt: false) { needsAccessibility = false }
+        accessibilityOn = Switcher.isTrusted(prompt: false)
+        if needsAccessibility, accessibilityOn { needsAccessibility = false }
+    }
+
+    /// Turning the labels on without Accessibility asks macOS for it (macOS shows its dialog once).
+    func setBarLabels(_ on: Bool) {
+        showBarLabels = on
+        if on, !accessibilityOn { accessibilityOn = Switcher.isTrusted(prompt: true) }
     }
 
     func setCustomColor(_ desktop: Desktop, hue: Double) {
         objectWillChange.send()
         labels.setCustomColor(desktop.uuid, hex: Tint.hex(hue: hue))
-        syncOverlays()
+        colorChosen(desktop)
     }
 
     func setLaunchAtLogin(_ on: Bool) {
@@ -295,9 +360,15 @@ final class AppModel: ObservableObject {
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
+    /// The Google family being downloaded, so its row can show progress.
+    @Published private(set) var downloadingFamily: String?
+
     func addGoogleFont(_ family: String) {
-        fontStatus = "Downloading \(family.trimmingCharacters(in: .whitespaces))…"
+        guard downloadingFamily == nil else { return }
+        fontStatus = nil
+        downloadingFamily = family
         Task {
+            defer { downloadingFamily = nil }
             do {
                 use(try await FontLibrary.addGoogle(family: family))
             } catch {

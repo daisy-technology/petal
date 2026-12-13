@@ -78,7 +78,8 @@ public enum GoogleFonts {
 
     /// The CSS URL for a family's bold, or its regular when `bold` is false; nil for a
     /// name that can't be a Google family (letters, digits and spaces, up to 64).
-    public static func cssURL(family input: String, bold: Bool) -> URL? {
+    /// With `text`, Google serves a tiny font holding only those characters, for a preview.
+    public static func cssURL(family input: String, bold: Bool, text: String? = nil) -> URL? {
         let family = input.trimmingCharacters(in: .whitespaces)
         guard !family.isEmpty, family.count <= 64,
               family.allSatisfy({ $0.isLetter || $0.isNumber || $0 == " " }),
@@ -86,6 +87,7 @@ public enum GoogleFonts {
         else { return nil }
         var parts = URLComponents(string: "https://fonts.googleapis.com/css2")!
         parts.queryItems = [URLQueryItem(name: "family", value: bold ? "\(family):wght@700" : family)]
+        if let text { parts.queryItems?.append(URLQueryItem(name: "text", value: text)) }
         return parts.url
     }
 
@@ -97,5 +99,52 @@ public enum GoogleFonts {
               url.scheme == "https", url.host == "fonts.gstatic.com"
         else { return nil }
         return url
+    }
+}
+
+extension GoogleFonts {
+    /// The list of every family, fetched once when someone searches and kept for a week.
+    public static let catalogURL = URL(string: "https://fonts.google.com/metadata/fonts")!
+    public static let maxCatalogBytes = 20 * 1024 * 1024
+
+    public struct Family: Codable, Equatable, Hashable, Sendable, Identifiable {
+        public let family: String
+        public let category: String
+        /// Rank, 1 being the most used.
+        public let popularity: Int
+        public var id: String { family }
+
+        public init(family: String, category: String, popularity: Int) {
+            self.family = family
+            self.category = category
+            self.popularity = popularity
+        }
+    }
+
+    /// Reads the metadata Google serves (possibly behind a `)]}'` guard line), most used first.
+    /// Entries missing a name are skipped; nil when it isn't that shape at all.
+    public static func parseCatalog(_ data: Data) -> [Family]? {
+        guard let start = data.firstIndex(of: UInt8(ascii: "{")),
+              let json = try? JSONSerialization.jsonObject(with: data[start...]) as? [String: Any],
+              let list = json["familyMetadataList"] as? [[String: Any]]
+        else { return nil }
+        return list.compactMap { entry -> Family? in
+            guard let family = entry["family"] as? String, !family.isEmpty else { return nil }
+            return Family(family: family, category: entry["category"] as? String ?? "",
+                          popularity: entry["popularity"] as? Int ?? .max)
+        }
+        .sorted { $0.popularity < $1.popularity }
+    }
+
+    /// Families whose name contains `query` (any case, any accents), names that start with
+    /// it first; with an empty query, the most used. At most `limit`.
+    public static func search(_ query: String, in families: [Family], limit: Int = 60) -> [Family] {
+        let needle = query.trimmingCharacters(in: .whitespaces)
+        guard !needle.isEmpty else { return Array(families.prefix(limit)) }
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        let matches = families.filter { $0.family.range(of: needle, options: options) != nil }
+        let starts = matches.filter { $0.family.range(of: needle, options: options.union(.anchored)) != nil }
+        let rest = matches.filter { $0.family.range(of: needle, options: options.union(.anchored)) == nil }
+        return Array((starts + rest).prefix(limit))
     }
 }
