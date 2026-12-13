@@ -416,6 +416,8 @@ final class NameStyleTests: XCTestCase {
                        "https://fonts.googleapis.com/css2?family=Noto%20Sans%20Thai:wght@700")
         XCTAssertEqual(GoogleFonts.cssURL(family: "Lobster", bold: false)?.absoluteString,
                        "https://fonts.googleapis.com/css2?family=Lobster")
+        XCTAssertEqual(GoogleFonts.cssURL(family: "Playfair Display", bold: false, text: "Playfair Display")?.absoluteString,
+                       "https://fonts.googleapis.com/css2?family=Playfair%20Display&text=Playfair%20Display")
         XCTAssertNil(GoogleFonts.cssURL(family: "", bold: true))
         XCTAssertNil(GoogleFonts.cssURL(family: "Inter&display=x", bold: true))
         XCTAssertNil(GoogleFonts.cssURL(family: "../etc", bold: true))
@@ -426,5 +428,38 @@ final class NameStyleTests: XCTestCase {
         XCTAssertNil(GoogleFonts.fontURL(css: "src: url(https://evil.example/x.ttf)"))
         XCTAssertNil(GoogleFonts.fontURL(css: "src: url(http://fonts.gstatic.com/x.ttf)"))
         XCTAssertNil(GoogleFonts.fontURL(css: "no font here"))
+    }
+}
+
+final class GoogleCatalogTests: XCTestCase {
+    private let sample = Data(#"""
+        )]}'
+        {"familyMetadataList":[
+         {"family":"Roboto","category":"Sans Serif","popularity":2},
+         {"family":"Inter","category":"Sans Serif","popularity":1},
+         {"family":"Roboto Mono","category":"Monospace","popularity":9},
+         {"family":"Noto Serif","category":"Serif","popularity":20},
+         {"category":"Display","popularity":3},
+         {"family":"Montserrat","category":"Sans Serif"}
+        ]}
+        """#.utf8)
+
+    // T-37
+    func testParseSkipsBadEntriesAndSortsByUse() {
+        let families = GoogleFonts.parseCatalog(sample)
+        XCTAssertEqual(families?.map(\.family), ["Inter", "Roboto", "Roboto Mono", "Noto Serif", "Montserrat"])
+        XCTAssertNil(GoogleFonts.parseCatalog(Data("not json".utf8)))
+        XCTAssertNil(GoogleFonts.parseCatalog(Data(#"{"other":1}"#.utf8)))
+    }
+
+    // T-38
+    func testSearchPutsNamesThatStartWithTheQueryFirst() {
+        let families = GoogleFonts.parseCatalog(sample)!
+        XCTAssertEqual(GoogleFonts.search("mon", in: families).map(\.family), ["Montserrat", "Roboto Mono"])
+        XCTAssertEqual(GoogleFonts.search("ïnter", in: families).map(\.family), ["Inter"])
+        XCTAssertEqual(GoogleFonts.search("ROBO", in: families).map(\.family), ["Roboto", "Roboto Mono"])
+        XCTAssertEqual(GoogleFonts.search("serif", in: families).map(\.family), ["Noto Serif"])
+        XCTAssertEqual(GoogleFonts.search("  ", in: families, limit: 2).map(\.family), ["Inter", "Roboto"])
+        XCTAssertTrue(GoogleFonts.search("zzz", in: families).isEmpty)
     }
 }
