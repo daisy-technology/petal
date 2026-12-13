@@ -90,6 +90,9 @@ struct MenuView: View {
                     }
                     .help("Hold the slider to preview the name over your windows.")
 
+                    SettingRow(title: "Show name while ⌘-Tab", isOn: $model.nameInAppSwitcher)
+                        .help("Off: the name comes over your windows only in Mission Control.")
+
                     FontRow(model: model, onImport: {
                         dismiss()
                         model.importFont()

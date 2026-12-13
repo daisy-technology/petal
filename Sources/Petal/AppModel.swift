@@ -70,6 +70,14 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Also bring the name in front of the windows while the ⌘-Tab switcher is held.
+    @Published var nameInAppSwitcher: Bool {
+        didSet {
+            UserDefaults.standard.set(nameInAppSwitcher, forKey: "nameInAppSwitcher")
+            placeNames()
+        }
+    }
+
     /// Cover Mission Control's "Desktop N" labels with the names. Needs Accessibility to find them.
     @Published var showBarLabels: Bool {
         didSet { UserDefaults.standard.set(showBarLabels, forKey: "showBarLabels") }
@@ -146,6 +154,7 @@ final class AppModel: ObservableObject {
         }
         showEdge = UserDefaults.standard.object(forKey: "showEdge") as? Bool ?? true
         showName = UserDefaults.standard.object(forKey: "showName") as? Bool ?? true
+        nameInAppSwitcher = UserDefaults.standard.bool(forKey: "nameInAppSwitcher")
         showBarLabels = UserDefaults.standard.object(forKey: "showBarLabels") as? Bool ?? true
         checkUpdatesAutomatically = UserDefaults.standard.object(forKey: "checkUpdatesAutomatically") as? Bool ?? true
         let size = UserDefaults.standard.double(forKey: "nameSize")
@@ -423,7 +432,8 @@ final class AppModel: ObservableObject {
     }
 
     private func placeNames() {
-        names.move(to: previewingName || missionControl?.isOpen == true ? .floating : .wallpaper,
+        let overview = missionControl.map { $0.isOpen && (nameInAppSwitcher || !$0.isAppSwitcher) } ?? false
+        names.move(to: previewingName || overview ? .floating : .wallpaper,
                    transition: nameTransition, duration: nameTransitionDuration)
     }
 
