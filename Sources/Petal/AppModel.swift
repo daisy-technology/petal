@@ -92,6 +92,7 @@ final class AppModel: ObservableObject {
     private let stage = NameStage()
     private let tip = MissionControlTip()
     private let hud = SwitchHUD()
+    private let barLabels = MissionControlLabels()
     private var labelsWatch: DispatchSourceFileSystemObject?
     /// True while the size slider is held: the name comes in front of the windows so you see it change.
     private var previewingName = false
@@ -103,6 +104,13 @@ final class AppModel: ObservableObject {
     private var observers: [NSObjectProtocol] = []
 
     init() {
+        // Two copies draw every name twice. The newest launch stays, so opening an
+        // updated Petal replaces the one already running.
+        if let id = Bundle.main.bundleIdentifier {
+            for other in NSRunningApplication.runningApplications(withBundleIdentifier: id) where other != .current {
+                other.terminate()
+            }
+        }
         showEdge = UserDefaults.standard.object(forKey: "showEdge") as? Bool ?? true
         showName = UserDefaults.standard.object(forKey: "showName") as? Bool ?? true
         showHUD = UserDefaults.standard.object(forKey: "showHUD") as? Bool ?? true
@@ -134,6 +142,7 @@ final class AppModel: ObservableObject {
         missionControl = MissionControlWatcher { [weak self] open in
             guard let self else { return }
             self.placeNames()
+            if open { self.barLabels.start() } else { self.barLabels.stop() }
             if !open {
                 self.tip.hide()
                 // Desktops may have been dragged into a new order, or closed.
@@ -298,6 +307,10 @@ final class AppModel: ObservableObject {
             if showEdge, let tint { edge[desktop.uuid] = AnyView(EdgeOverlay(color: tint.color)) }
             if showName { name[desktop.uuid] = AnyView(NameOverlay(name: labels.name(for: desktop), color: tint?.color, size: nameSize, stage: stage)) }
         }
+        barLabels.snapshot = snapshot
+        barLabels.names = Dictionary(uniqueKeysWithValues: snapshot.desktops.map {
+            ($0.uuid, (labels.name(for: $0), labels.color(for: $0.uuid)?.color))
+        })
         edges.sync(edge, current: snapshot.current)
         names.sync(name, current: snapshot.current)
     }

@@ -20,6 +20,19 @@ final class SpacesTests: XCTestCase {
         XCTAssertEqual(snap.desktops.map(\.defaultName), ["Desktop 1", "Desktop 2", "Desktop 3"])
     }
 
+    // T-33
+    func testBarLabelsMatchDesktopsByPosition() {
+        let raw = [
+            display("D1", current: "a", [space(1, "a"), space(9, "fs", type: 4), space(2, "b")]),
+            display("D2", current: "c", [space(3, "c")]),
+        ]
+        let snap = Spaces.parse(raw)
+        XCTAssertEqual(snap.barDesktops(on: "D1", labels: 3)?.map { $0?.uuid }, ["a", nil, "b"])
+        XCTAssertEqual(snap.barDesktops(on: "D2", labels: 1)?.map { $0?.uuid }, ["c"])
+        XCTAssertNil(snap.barDesktops(on: "D1", labels: 2))
+        XCTAssertNil(snap.barDesktops(on: "nope", labels: 1))
+    }
+
     // T-2
     func testFullScreenSpaceIsSkipped() {
         let raw = [display("D1", current: "a", [space(1, "a"), space(9, "fs", type: 4), space(2, "b")])]

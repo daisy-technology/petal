@@ -21,11 +21,22 @@ public struct SpacesSnapshot: Equatable {
     public var desktops: [Desktop] = []
     /// Display identifier → uuid of the Space showing on it.
     public var current: [String: String] = [:]
+    /// Display identifier → every Space Mission Control's bar shows on it, in order:
+    /// a normal Desktop's uuid, or nil for a full-screen app.
+    public var bar: [String: [String?]] = [:]
 
     public init() {}
 
     public func desktop(id64: Int) -> Desktop? { desktops.first { $0.id64 == id64 } }
     public func desktop(uuid: String) -> Desktop? { desktops.first { $0.uuid == uuid } }
+
+    /// Matches the labels Mission Control shows for `display`, left to right, to Desktops.
+    /// Matching by position works in any language. Nil when the count doesn't match,
+    /// for example while a Desktop is being added, so no label gets the wrong name.
+    public func barDesktops(on display: String, labels: Int) -> [Desktop?]? {
+        guard let slots = bar[display], slots.count == labels else { return nil }
+        return slots.map { $0.flatMap(desktop(uuid:)) }
+    }
 }
 
 public enum Spaces {
@@ -43,12 +54,14 @@ public enum Spaces {
             }
             var number = 0
             for case let space as [String: Any] in display["Spaces"] as? [Any] ?? [] {
+                snap.bar[displayID, default: []].append(nil)
                 guard (space["type"] as? Int) == normalType,
                       let uuid = space["uuid"] as? String, !uuid.isEmpty,
                       let id64 = space["id64"] as? Int ?? space["ManagedSpaceID"] as? Int
                 else { continue }
                 number += 1
                 snap.desktops.append(Desktop(uuid: uuid, id64: id64, display: displayID, number: number))
+                snap.bar[displayID]![snap.bar[displayID]!.count - 1] = uuid
             }
         }
         return snap

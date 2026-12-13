@@ -73,54 +73,76 @@ struct MenuView: View {
 
             Divider().padding(.vertical, 6)
 
-            SettingRow(title: "Show name on desktop", isOn: $model.showName)
+            SectionHeader(title: "Desktop name")
+            SettingRow(title: "On the wallpaper", isOn: $model.showName.animation(Metrics.spring))
             if model.showName {
-                HStack(spacing: 8) {
-                    Image(systemName: "textformat.size.smaller").foregroundStyle(.secondary)
-                    Slider(value: $model.nameSize, in: NameOverlay.sizes) { editing in
-                        model.previewName(editing)
-                    }
-                    .controlSize(.mini)
-                    .accessibilityLabel("Name size")
-                    Image(systemName: "textformat.size.larger").foregroundStyle(.secondary)
-                }
-                .frame(height: Metrics.rowHeight - 4)
-                .padding(.horizontal, Metrics.inset)
-                .help("Name size. Hold the slider to preview it over your windows.")
-
-                HStack {
-                    Text("Transition")
-                    Spacer()
-                    Picker("Transition", selection: $model.nameTransition) {
-                        ForEach(NameTransition.allCases) { Text($0.title).tag($0) }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .controlSize(.small)
-                    .fixedSize()
-                }
-                .frame(height: Metrics.rowHeight - 4)
-                .padding(.horizontal, Metrics.inset)
-                .onChange(of: model.nameTransition) { _, _ in model.playTransitionPreview() }
-
-                if model.nameTransition != .none {
-                    HStack(spacing: 8) {
-                        Text("Duration")
-                        Slider(value: $model.nameTransitionDuration, in: NameTransition.durations, step: 0.05) { editing in
-                            if !editing { model.playTransitionPreview() }
+                VStack(spacing: 0) {
+                    LabeledRow(title: "Size") {
+                        Image(systemName: "textformat.size.smaller").foregroundStyle(.secondary)
+                        Slider(value: $model.nameSize, in: NameOverlay.sizes) { editing in
+                            model.previewName(editing)
                         }
                         .controlSize(.mini)
-                        .accessibilityLabel("Transition duration")
-                        Text(String(format: "%.2f s", model.nameTransitionDuration))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                        .accessibilityLabel("Name size")
+                        Image(systemName: "textformat.size.larger").foregroundStyle(.secondary)
                     }
-                    .frame(height: Metrics.rowHeight - 4)
-                    .padding(.horizontal, Metrics.inset)
+                    .help("Hold the slider to preview the name over your windows.")
+
+                    LabeledRow(title: "Transition") {
+                        Spacer()
+                        Picker("Transition", selection: $model.nameTransition.animation(Metrics.spring)) {
+                            ForEach(NameTransition.allCases) { Text($0.title).tag($0) }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .controlSize(.small)
+                        .fixedSize()
+                    }
+                    .onChange(of: model.nameTransition) { _, _ in model.playTransitionPreview() }
+
+                    if model.nameTransition != .none {
+                        LabeledRow(title: "Duration") {
+                            // No step: a stepped Slider draws a tick for every stop.
+                            Slider(value: Binding(get: { model.nameTransitionDuration },
+                                                  set: { model.nameTransitionDuration = ($0 * 20).rounded() / 20 }),
+                                   in: NameTransition.durations) { editing in
+                                if !editing { model.playTransitionPreview() }
+                            }
+                            .controlSize(.mini)
+                            .accessibilityLabel("Transition duration")
+                            Text(String(format: "%.2f s", model.nameTransitionDuration))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 40, alignment: .trailing)
+                        }
+                        .transition(.opacity)
+                    }
+                }
+                .padding(.vertical, 2)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .padding(.horizontal, Metrics.inset - 4)
+                .padding(.bottom, 4)
+                .transition(.opacity)
+            }
+            SettingRow(title: "When switching", isOn: $model.showHUD)
+            HStack {
+                Text("Mission Control labels")
+                Spacer()
+                if AXIsProcessTrusted() {
+                    Text("On").foregroundStyle(.secondary)
+                } else {
+                    Button("Allow…") { _ = Switcher.isTrusted(prompt: true) }
+                        .controlSize(.small)
+                        .help("Petal needs Accessibility access to find Mission Control's labels and cover them with your names.")
                 }
             }
-            SettingRow(title: "Show name when switching", isOn: $model.showHUD)
-            SettingRow(title: "Show color edge", isOn: $model.showEdge)
+            .frame(height: Metrics.rowHeight - 4)
+            .padding(.horizontal, Metrics.inset)
+
+            Divider().padding(.vertical, 6)
+
+            SectionHeader(title: "General")
+            SettingRow(title: "Color edge", isOn: $model.showEdge)
             SettingRow(title: "Launch at login", isOn: Binding(
                 get: { model.launchAtLogin },
                 set: { model.setLaunchAtLogin($0) }))
@@ -409,6 +431,34 @@ struct FitWindow: NSViewRepresentable {
             rect.size.height = height
             window.setFrame(rect, display: true)
         }
+    }
+}
+
+struct SectionHeader: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, Metrics.inset)
+            .padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// A setting inside a group: a fixed-width label so the controls line up.
+struct LabeledRow<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).foregroundStyle(.secondary).frame(width: 66, alignment: .leading)
+            content
+        }
+        .frame(height: Metrics.rowHeight - 4)
+        .padding(.horizontal, Metrics.inset)
     }
 }
 

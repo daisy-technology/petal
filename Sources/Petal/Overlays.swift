@@ -107,7 +107,7 @@ final class OverlayController {
     }
 
     /// Matches the display UUID that SkyLight reports to an NSScreen.
-    private static func screen(for display: String) -> NSScreen? {
+    static func screen(for display: String) -> NSScreen? {
         let match = NSScreen.screens.first { screen in
             guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
                   let uuid = CGDisplayCreateUUIDFromDisplayID(number)?.takeRetainedValue()
@@ -152,6 +152,178 @@ final class MissionControlWatcher {
     }
 }
 
+/// Covers each "Desktop N" label in Mission Control's bar with the Desktop's Petal name.
+/// macOS has no API to rename them, so this reads where the labels are through
+/// Accessibility while Mission Control is open and lays a click-through pill on each.
+/// Needs Accessibility access, which Petal already asks for to switch Desktops;
+/// without it the labels stay as they are.
+@MainActor
+final class MissionControlLabels {
+    var snapshot = SpacesSnapshot()
+    var names: [String: (name: String, color: Color?)] = [:]
+    private var windows: [NSWindow] = []
+    private var timer: Timer?
+
+    func start() {
+        guard AXIsProcessTrusted(), timer == nil else { return }
+        update()
+        // The bar grows when the pointer reaches it and the labels move, so follow them.
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.update() }
+        }
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        windows.forEach(Self.fadeOut)
+        targets = [:]
+    }
+
+    private var targets: [ObjectIdentifier: NSPoint] = [:]
+
+    /// Fades in where it first appears; after that glides to wherever the label moved,
+    /// starting from where it is now, so a move that's still running is simply redirected.
+    private func place(_ window: NSWindow, at origin: NSPoint) {
+        let id = ObjectIdentifier(window)
+        guard targets[id] != origin else { return }
+        let appearing = targets[id] == nil
+        targets[id] = origin
+        if appearing || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            window.setFrameOrigin(origin)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.3
+                context.timingFunction = Self.settle
+                window.animator().setFrameOrigin(origin)
+            }
+        }
+        if appearing {
+            window.alphaValue = 0
+            window.orderFrontRegardless()
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.2
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                window.animator().alphaValue = 1
+            }
+        }
+    }
+
+    /// Eases out without overshoot, close to a critically damped spring.
+    private static let settle = CAMediaTimingFunction(controlPoints: 0.2, 0.9, 0.25, 1)
+
+    private static func fadeOut(_ window: NSWindow) {
+        guard window.isVisible else { return }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.15
+            context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+            window.animator().alphaValue = 0
+        }, completionHandler: {
+            MainActor.assumeIsolated { if window.alphaValue == 0 { window.orderOut(nil) } }
+        })
+    }
+
+    private func update() {
+        var used = 0
+        for labels in Self.readBars() {
+            guard let first = labels.first,
+                  let display = snapshot.bar.keys.first(where: { OverlayController.screen(for: $0)?.frame.contains(first) == true }),
+                  let desktops = snapshot.barDesktops(on: display, labels: labels.count)
+            else { continue }
+            for (index, (center, desktop)) in zip(labels, desktops).enumerated() {
+                guard let desktop, let label = names[desktop.uuid] else { continue }
+                // As wide as the gap to the nearest label, so neighbours never overlap.
+                let gaps = [index > 0 ? center.x - labels[index - 1].x : nil,
+                            index + 1 < labels.count ? labels[index + 1].x - center.x : nil].compactMap { $0 }
+                let width = min(gaps.min() ?? Self.size.width, Self.size.width) - 6
+                if used == windows.count { windows.append(Self.makeWindow()) }
+                let window = windows[used]
+                (window.contentView as? NSHostingView<BarLabel>)?.rootView = BarLabel(name: label.name, color: label.color, width: width,
+                                                                                         isCurrent: snapshot.current[display] == desktop.uuid)
+                place(window, at: NSPoint(x: center.x - Self.size.width / 2, y: center.y - Self.size.height / 2))
+                used += 1
+            }
+        }
+        for window in windows[used...] where targets.removeValue(forKey: ObjectIdentifier(window)) != nil {
+            Self.fadeOut(window)
+        }
+    }
+
+    private static let size = NSSize(width: 240, height: 32)
+
+    private static func makeWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = false
+        window.ignoresMouseEvents = true
+        window.level = .popUpMenu
+        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        let host = NSHostingView(rootView: BarLabel(name: "", color: nil, width: 0, isCurrent: false))
+        host.sizingOptions = []
+        window.contentView = host
+        return window
+    }
+
+    /// Each bar's label centers, left to right, in screen coordinates (origin bottom left).
+    /// Mission Control moved from the Dock to WindowManager in macOS 27; only that layout is read.
+    private static func readBars() -> [[NSPoint]] {
+        guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.WindowManager").first?.processIdentifier,
+              let top = NSScreen.screens.first?.frame.maxY
+        else { return [] }
+        var bars: [[NSPoint]] = []
+        func walk(_ element: AXUIElement, depth: Int) {
+            let children = attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            if attribute(element, kAXRoleAttribute) as? String == kAXListRole {
+                let titled = children.filter { attribute($0, kAXTitleAttribute) as? String != nil }
+                // shortcut: the label sits 53 pt below the AX position, measured on macOS 27.3; re-measure if the bar's layout changes.
+                let centers = titled.compactMap(position).map { NSPoint(x: $0.x, y: top - ($0.y + 53)) }
+                if !centers.isEmpty { bars.append(centers) }
+                return
+            }
+            if depth < 4 { children.forEach { walk($0, depth: depth + 1) } }
+        }
+        walk(AXUIElementCreateApplication(pid), depth: 0)
+        return bars
+    }
+
+    private static func attribute(_ element: AXUIElement, _ name: String) -> AnyObject? {
+        var value: AnyObject?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    }
+
+    private static func position(_ element: AXUIElement) -> CGPoint? {
+        guard let value = attribute(element, kAXPositionAttribute), CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        return AXValueGetValue(value as! AXValue, .cgPoint, &point) ? point : nil
+    }
+}
+
+/// A Petal name drawn over one of Mission Control's labels, wide enough to hide it.
+struct BarLabel: View {
+    let name: String
+    let color: Color?
+    let width: CGFloat
+    /// Mission Control highlights the Desktop you're on; keep that visible.
+    let isCurrent: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let color { Circle().fill(color).frame(width: 8, height: 8) }
+            Text(name).font(.system(size: 13, weight: .medium)).lineLimit(1).truncationMode(.middle)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 8)
+        .frame(width: max(width, 0), height: 24)
+        .animation(Metrics.spring, value: width)
+        // Opaque, so the "Desktop N" underneath doesn't show through.
+        .background(Color(white: isCurrent ? 0.42 : 0.18), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityHidden(true)
+    }
+}
+
 /// A note at the bottom of the screen while Mission Control is open for reordering.
 @MainActor
 final class MissionControlTip {
@@ -188,35 +360,39 @@ final class MissionControlTip {
 }
 
 /// The Desktop's name in the middle of the screen for a moment after a switch.
-/// One window that joins every Space, reused for each switch.
+/// One window that joins every Space, reused for each switch. It grows in from 94%
+/// and goes back out the same way; switching again while it shows just swaps the name.
 @MainActor
 final class SwitchHUD {
     private var window: NSWindow?
+    private let state = HUDState()
     private var hide: DispatchWorkItem?
 
     func show(_ name: String, color: NSColor?) {
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.main
         guard let screen else { return }
         let size = NSSize(width: 480, height: 120)
-        let frame = NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.midY - size.height / 2,
-                           width: size.width, height: size.height)
         let window = self.window ?? makeWindow()
-        (window.contentView as? NSHostingView<HUDView>)?.rootView = HUDView(name: name, color: color.map(Color.init(nsColor:)))
-        window.setFrame(frame, display: true)
-        window.alphaValue = 1
+        window.setFrame(NSRect(x: screen.frame.midX - size.width / 2, y: screen.frame.midY - size.height / 2,
+                               width: size.width, height: size.height), display: false)
         window.orderFrontRegardless()
+
+        let change = { self.state.name = name; self.state.color = color.map(Color.init(nsColor:)) }
+        if state.visible { withAnimation(.easeOut(duration: 0.15), change) } else { change() }
+        withAnimation(Metrics.spring) { state.visible = true }
         NSAccessibility.post(element: window, notification: .announcementRequested,
                              userInfo: [.announcement: name, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
 
         hide?.cancel()
-        let fade = DispatchWorkItem { [weak window] in
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.25
-                window?.animator().alphaValue = 0
+        let out = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            withAnimation(.easeIn(duration: 0.2)) { self.state.visible = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                if self?.state.visible == false { self?.window?.orderOut(nil) }
             }
         }
-        hide = fade
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: fade)
+        hide = out
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: out)
     }
 
     private func makeWindow() -> NSWindow {
@@ -224,10 +400,11 @@ final class SwitchHUD {
         window.isReleasedWhenClosed = false
         window.isOpaque = false
         window.backgroundColor = .clear
+        window.hasShadow = false
         window.ignoresMouseEvents = true
         window.level = .statusBar
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: HUDView(name: "", color: nil))
+        let host = NSHostingView(rootView: HUDView(state: state))
         host.sizingOptions = []
         window.contentView = host
         self.window = window
@@ -235,18 +412,34 @@ final class SwitchHUD {
     }
 }
 
+@MainActor
+final class HUDState: ObservableObject {
+    @Published var name = ""
+    @Published var color: Color?
+    @Published var visible = false
+}
+
 struct HUDView: View {
-    let name: String
-    let color: Color?
+    @ObservedObject var state: HUDState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 12) {
-            Circle().fill(color ?? .secondary).frame(width: 14, height: 14)
-            Text(name).font(.system(size: 34, weight: .semibold, design: .rounded)).lineLimit(1).minimumScaleFactor(0.4)
+            Circle().fill(state.color ?? .secondary).frame(width: 14, height: 14)
+            Text(state.name)
+                .font(.system(size: 34, weight: .semibold, design: .rounded))
+                .tracking(-0.4)
+                .lineLimit(1)
+                .minimumScaleFactor(0.4)
+                .contentTransition(.opacity)
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 18)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
+        .opacity(state.visible ? 1 : 0)
+        // Reduce Motion: fade only.
+        .scaleEffect(state.visible || reduceMotion ? 1 : 0.94)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
