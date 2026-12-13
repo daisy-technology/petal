@@ -41,7 +41,7 @@ struct MenuView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            BrandHeader()
+            BrandHeader(model: model)
             Divider().padding(.bottom, 4)
             ForEach(Array(model.displays.enumerated()), id: \.element.id) { index, display in
                 if model.displays.count > 1 {
@@ -162,6 +162,9 @@ struct MenuView: View {
             SettingRow(title: "Launch at login", isOn: Binding(
                 get: { model.launchAtLogin },
                 set: { model.setLaunchAtLogin($0) }))
+            SettingRow(title: "Check for updates daily", isOn: $model.checkUpdatesAutomatically)
+            MenuButton(title: "Check for Updates", shortcut: updateStatus, action: model.checkForUpdates)
+                .disabled(AppModel.version == nil)
 
             Divider().padding(.vertical, 6)
 
@@ -186,6 +189,18 @@ struct MenuView: View {
 }
 
 /// One display's Desktops, in Mission Control order.
+extension MenuView {
+    var updateStatus: String {
+        switch model.update {
+        case .idle: ""
+        case .checking: "Checking…"
+        case .upToDate: "Up to date"
+        case .failed: "Couldn’t check"
+        case .available(let release): "\(release.version) is out"
+        }
+    }
+}
+
 struct DesktopList: View {
     @ObservedObject var model: AppModel
     let desktops: [Desktop]

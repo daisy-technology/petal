@@ -1,9 +1,9 @@
 import PetalCore
 import SwiftUI
 
-/// Petal's icon and name at the top of the menu.
+/// Petal's icon and name at the top of the menu, and a button when a newer Petal is out.
 struct BrandHeader: View {
-    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    @ObservedObject var model: AppModel
 
     var body: some View {
         HStack(spacing: 8) {
@@ -13,10 +13,17 @@ struct BrandHeader: View {
                 .accessibilityHidden(true)
             Text("Petal").font(.headline)
             Spacer()
-            if let version {
+            if case .available(let release) = model.update {
+                Button("Update to \(release.version)", action: model.downloadUpdate)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .help("Downloads Petal.zip from GitHub. Unzip it and replace Petal in Applications.")
+                    .transition(.opacity)
+            } else if let version = AppModel.version {
                 Text(version).font(.caption).foregroundStyle(.tertiary)
             }
         }
+        .animation(Metrics.spring, value: model.update)
         .padding(.horizontal, Metrics.inset)
         .padding(.top, 2)
         .padding(.bottom, 6)

@@ -79,6 +79,20 @@ final class AppModel: ObservableObject {
         didSet { UserDefaults.standard.set(showBarLabels, forKey: "showBarLabels") }
     }
     @Published private(set) var accessibilityOn = AXIsProcessTrusted()
+
+    enum UpdateState: Equatable { case idle, checking, upToDate, available(Updates.Release), failed }
+    @Published private(set) var update = UpdateState.idle
+    /// Asks GitHub once a day whether a newer Petal is out.
+    @Published var checkUpdatesAutomatically: Bool {
+        didSet {
+            UserDefaults.standard.set(checkUpdatesAutomatically, forKey: "checkUpdatesAutomatically")
+            checkIfDue()
+        }
+    }
+    /// The full version, beta suffix included, which `package.sh` stamps as PetalVersion.
+    static let version = (Bundle.main.object(forInfoDictionaryKey: "PetalVersion") as? String)
+        ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+    private var updateTimer: Timer?
     let googleFonts = GoogleCatalog()
 
     @Published var nameSize: Double {
@@ -139,6 +153,7 @@ final class AppModel: ObservableObject {
         showName = UserDefaults.standard.object(forKey: "showName") as? Bool ?? true
         showHUD = UserDefaults.standard.object(forKey: "showHUD") as? Bool ?? true
         showBarLabels = UserDefaults.standard.object(forKey: "showBarLabels") as? Bool ?? true
+        checkUpdatesAutomatically = UserDefaults.standard.object(forKey: "checkUpdatesAutomatically") as? Bool ?? true
         let size = UserDefaults.standard.double(forKey: "nameSize")
         nameSize = NameOverlay.sizes.contains(size) ? size : NameOverlay.defaultSize
         let fonts = FontLibrary.loadAll()
@@ -180,6 +195,37 @@ final class AppModel: ObservableObject {
         }
         refresh()
         watchLabels()
+        updateTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.checkIfDue() }
+        }
+        checkIfDue()
+    }
+
+    private func checkIfDue() {
+        guard checkUpdatesAutomatically else { return }
+        let last = UserDefaults.standard.object(forKey: "lastUpdateCheck") as? Date ?? .distantPast
+        if Date().timeIntervalSince(last) > 24 * 3600 { checkForUpdates() }
+    }
+
+    /// Asks GitHub's release list for anything newer than this build. A build with no
+    /// version (run from `swift build`) has nothing to compare and stays quiet.
+    func checkForUpdates() {
+        guard update != .checking, let current = Self.version.flatMap(Version.init) else { return }
+        update = .checking
+        Task {
+            var request = URLRequest(url: Updates.releasesURL)
+            request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+            guard let (data, response) = try? await URLSession(configuration: .ephemeral).data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200
+            else { update = .failed; return }
+            UserDefaults.standard.set(Date(), forKey: "lastUpdateCheck")
+            update = Updates.newer(than: current, in: data).map { .available($0) } ?? .upToDate
+        }
+    }
+
+    func downloadUpdate() {
+        guard case .available(let release) = update else { return }
+        NSWorkspace.shared.open(release.download ?? release.page)
     }
 
     /// The `petal` command line tool writes the same file; follow it live.
