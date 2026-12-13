@@ -6,7 +6,7 @@
 
 <p align="center">
   <a href="https://daisy-technology.github.io/petal/">Website</a> ·
-  <a href="https://github.com/daisy-technology/petal/releases/download/v0.3.0-beta.2/Petal.zip">Download</a> ·
+  <a href="https://github.com/daisy-technology/petal/releases">Download</a> ·
   <a href="https://github.com/daisy-technology/petal/actions/workflows/ci.yml"><img src="https://github.com/daisy-technology/petal/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI"></a>
 </p>
 
@@ -23,7 +23,7 @@ Petal needs no account. Once a day it asks GitHub's release list whether a newer
 
 ## Install
 
-Download [Petal.zip](https://github.com/daisy-technology/petal/releases/download/v0.3.0-beta.2/Petal.zip), unzip it and move Petal to Applications. This is a beta: please [report anything odd](https://github.com/daisy-technology/petal/issues). It runs on macOS 14 or later, on Apple silicon and Intel.
+Download `Petal.zip` from the newest [release](https://github.com/daisy-technology/petal/releases), unzip it and move Petal to Applications. This is a beta: please [report anything odd](https://github.com/daisy-technology/petal/issues). It runs on macOS 14 or later, on Apple silicon and Intel.
 
 Petal isn't notarized yet, so macOS blocks the first launch. Open it once, then go to System Settings → Privacy & Security and click Open Anyway. You can also clear the quarantine flag in Terminal:
 

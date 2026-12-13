@@ -353,3 +353,28 @@
     });
   });
 })();
+
+// Download links point at the newest release's Petal.zip, betas included, so a
+// release needs no edit here. Without the API they stay on the Releases page.
+(() => {
+  'use strict';
+  const links = document.querySelectorAll('[data-download]');
+  const version = document.querySelector('[data-release-version]');
+  if (!links.length) return;
+  fetch('https://api.github.com/repos/daisy-technology/petal/releases?per_page=10', {
+    headers: { Accept: 'application/vnd.github+json' },
+  })
+    .then((r) => (r.ok ? r.json() : []))
+    .then((releases) => {
+      const release = releases.find((r) => !r.draft && r.assets.some((a) => a.name === 'Petal.zip'));
+      if (!release) return;
+      const zip = release.assets.find((a) => a.name === 'Petal.zip').browser_download_url;
+      if (!zip.startsWith('https://github.com/daisy-technology/petal/releases/download/')) return;
+      links.forEach((a) => { a.href = zip; });
+      if (version) {
+        const label = release.tag_name.replace(/^v/, '').replace(/-beta\.?(\d*)/, (_, n) => ` beta ${n}`.trimEnd());
+        version.textContent = label;
+      }
+    })
+    .catch(() => {});
+})();
