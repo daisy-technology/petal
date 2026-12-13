@@ -27,3 +27,51 @@ jobs:
           name: Petal
           path: dist/Petal.zip
           retention-days: 14
+
+  cli:
+    name: CLI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+      - name: Smoke test on GNOME settings
+        if: runner.os == 'Linux'
+        env:
+          GSETTINGS_BACKEND: keyfile
+          PETAL_CONFIG_DIR: ${{ runner.temp }}/petal
+        run: |
+          sudo apt-get install -y -qq gsettings-desktop-schemas >/dev/null
+          gsettings set org.gnome.desktop.wm.preferences workspace-names "['Keep me']"
+          target/release/petal list
+          target/release/petal set 2 "It's Mail"
+          target/release/petal list
+          names=$(gsettings get org.gnome.desktop.wm.preferences workspace-names)
+          echo "workspace-names = $names"
+          test "$names" = $'[\'Keep me\', "It\'s Mail"]'
+          target/release/petal set 2 ""
+          test "$(gsettings get org.gnome.desktop.wm.preferences workspace-names)" = "['Keep me']"
+          cat "$PETAL_CONFIG_DIR/labels.json"
+      # Runners have no signed-in desktop session, so these record what petal reports there.
+      - name: Smoke test (no desktop session)
+        if: runner.os != 'Linux'
+        shell: bash
+        env:
+          PETAL_CONFIG_DIR: ${{ runner.temp }}/petal
+        run: |
+          set +e
+          target/release/petal list; echo "list exit=$?"
+          target/release/petal set 1 Mail; echo "set exit=$?"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: petal-cli-${{ runner.os }}
+          path: cli/target/release/petal${{ runner.os == 'Windows' && '.exe' || '' }}
+          retention-days: 14

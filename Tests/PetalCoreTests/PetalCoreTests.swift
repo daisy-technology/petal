@@ -20,6 +20,19 @@ final class SpacesTests: XCTestCase {
         XCTAssertEqual(snap.desktops.map(\.defaultName), ["Desktop 1", "Desktop 2", "Desktop 3"])
     }
 
+    // T-33
+    func testBarLabelsMatchDesktopsByPosition() {
+        let raw = [
+            display("D1", current: "a", [space(1, "a"), space(9, "fs", type: 4), space(2, "b")]),
+            display("D2", current: "c", [space(3, "c")]),
+        ]
+        let snap = Spaces.parse(raw)
+        XCTAssertEqual(snap.barDesktops(on: "D1", labels: 3)?.map { $0?.uuid }, ["a", nil, "b"])
+        XCTAssertEqual(snap.barDesktops(on: "D2", labels: 1)?.map { $0?.uuid }, ["c"])
+        XCTAssertNil(snap.barDesktops(on: "D1", labels: 2))
+        XCTAssertNil(snap.barDesktops(on: "nope", labels: 1))
+    }
+
     // T-2
     func testFullScreenSpaceIsSkipped() {
         let raw = [display("D1", current: "a", [space(1, "a"), space(9, "fs", type: 4), space(2, "b")])]
@@ -78,25 +91,29 @@ final class LabelsTests: XCTestCase {
     private var defaults: UserDefaults!
     private let d1 = Desktop(uuid: "a", id64: 1, display: "D1", number: 1)
 
+    private var file: URL!
+
     override func setUp() {
         suite = "petal.tests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite!)/labels.json")
     }
 
     override func tearDown() {
         defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
     // T-7
     func testRenameTrims() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "  Design  ")
         XCTAssertEqual(labels.name(for: d1), "Design")
     }
 
     // T-8
     func testBlankRenameRestoresDefault() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "Design")
         labels.rename("a", to: "   ")
         XCTAssertEqual(labels.name(for: d1), "Desktop 1")
@@ -104,34 +121,34 @@ final class LabelsTests: XCTestCase {
 
     // T-9
     func testRenameCapsLength() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: String(repeating: "x", count: 40))
         XCTAssertEqual(labels.name(for: d1).count, Labels.maxLength)
     }
 
     // T-10
     func testPersistsAcrossInstances() {
-        let first = Labels(defaults: defaults)
+        let first = Labels(defaults: defaults, file: file)
         first.rename("a", to: "Mail")
         first.toggleColor("a", .teal)
-        let second = Labels(defaults: defaults)
+        let second = Labels(defaults: defaults, file: file)
         XCTAssertEqual(second.name(for: d1), "Mail")
         XCTAssertEqual(second.color(for: "a"), .swatch(.teal))
     }
 
     // T-11
     func testPruneDropsMissingDesktops() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "Keep")
         labels.rename("gone", to: "Old")
         labels.prune(keeping: ["a"])
         XCTAssertEqual(Set(labels.all.keys), ["a"])
-        XCTAssertEqual(Set(Labels(defaults: defaults).all.keys), ["a"])
+        XCTAssertEqual(Set(Labels(defaults: defaults, file: file).all.keys), ["a"])
     }
 
     // T-12
     func testPruneWithNothingSeenKeepsEverything() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "Keep")
         labels.prune(keeping: [])
         XCTAssertEqual(labels.name(for: d1), "Keep")
@@ -139,7 +156,7 @@ final class LabelsTests: XCTestCase {
 
     // T-13
     func testToggleColor() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.toggleColor("a", .pink)
         XCTAssertEqual(labels.color(for: "a"), .swatch(.pink))
         labels.toggleColor("a", .blue)
@@ -150,7 +167,7 @@ final class LabelsTests: XCTestCase {
 
     // T-14
     func testEmptyEntryIsRemoved() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "Name")
         labels.toggleColor("a", .red)
         labels.rename("a", to: "")
@@ -160,10 +177,10 @@ final class LabelsTests: XCTestCase {
 
     // T-16
     func testCustomColorIsNormalizedAndPersists() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.setCustomColor("a", hex: "#ff8800")
         XCTAssertEqual(labels.color(for: "a"), .custom("#FF8800"))
-        let tint = Labels(defaults: defaults).color(for: "a")
+        let tint = Labels(defaults: defaults, file: file).color(for: "a")
         XCTAssertEqual(tint, .custom("#FF8800"))
         XCTAssertEqual(tint?.rgb?.r, 255)
         XCTAssertEqual(tint?.rgb?.g, 136)
@@ -172,7 +189,7 @@ final class LabelsTests: XCTestCase {
 
     // T-17
     func testInvalidCustomColorIsRejected() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.toggleColor("a", .green)
         for bad in ["orange", "#12345", "#GGGGGG", "FF8800", ""] {
             labels.setCustomColor("a", hex: bad)
@@ -184,7 +201,7 @@ final class LabelsTests: XCTestCase {
     func testUnknownStoredColorKeepsTheName() {
         let json = #"{"a":{"name":"Mail","color":"ultraviolet"}}"#
         defaults.set(Data(json.utf8), forKey: "labels")
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         XCTAssertEqual(labels.name(for: d1), "Mail")
         XCTAssertNil(labels.color(for: "a"))
     }
@@ -194,7 +211,7 @@ final class LabelsTests: XCTestCase {
         let raw = (0..<2).map { d in
             display("D\(d)", current: "s\(d)-0", (0..<8).map { space(d * 8 + $0, "s\(d)-\($0)") })
         }
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         for i in 0..<8 { labels.rename("s0-\(i)", to: "Name \(i)") }
         let start = DispatchTime.now()
         let snap = Spaces.parse(raw)
@@ -205,26 +222,26 @@ final class LabelsTests: XCTestCase {
     }
 }
 
-final class OrderTests: XCTestCase {
+final class LabelStoreTests: XCTestCase {
     private var suite: String!
     private var defaults: UserDefaults!
+
+    private var file: URL!
 
     override func setUp() {
         suite = "petal.tests.\(UUID().uuidString)"
         defaults = UserDefaults(suiteName: suite)
+        file = FileManager.default.temporaryDirectory.appendingPathComponent("\(suite!)/labels.json")
     }
 
     override func tearDown() {
         defaults.removePersistentDomain(forName: suite)
-    }
-
-    private func desktops(_ display: String, _ uuids: [String], from id: Int = 1) -> [Desktop] {
-        uuids.enumerated().map { Desktop(uuid: $1, id64: id + $0, display: display, number: $0 + 1) }
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 
     // T-19
     func testClearColorKeepsName() {
-        let labels = Labels(defaults: defaults)
+        let labels = Labels(defaults: defaults, file: file)
         labels.rename("a", to: "Mail")
         labels.setCustomColor("a", hex: "#336699")
         labels.clearColor("a")
@@ -233,35 +250,51 @@ final class OrderTests: XCTestCase {
     }
 
     // T-20
-    func testDefaultOrderIsMissionControlOrder() {
-        let all = desktops("D1", ["a", "b", "c"])
-        XCTAssertEqual(Labels(defaults: defaults).ordered(all).map(\.uuid), ["a", "b", "c"])
+    func testOldMenuOrderIsDropped() {
+        defaults.set(["c", "a"], forKey: "order")
+        _ = Labels(defaults: defaults, file: file)
+        XCTAssertNil(defaults.object(forKey: "order"))
     }
 
-    // T-21
-    func testMovePersistsAndLeavesOtherDisplayAlone() {
-        let d1 = desktops("D1", ["a", "b", "c"])
-        let d2 = desktops("D2", ["x", "y"], from: 10)
-        let labels = Labels(defaults: defaults)
-        labels.move("y", to: 0, within: d2)
-        labels.move("c", to: 0, within: d1)
-        let again = Labels(defaults: defaults)
-        XCTAssertEqual(again.ordered(d1).map(\.uuid), ["c", "a", "b"])
-        XCTAssertEqual(again.ordered(d2).map(\.uuid), ["y", "x"])
-        labels.move("a", to: 99, within: d1)
-        XCTAssertEqual(labels.ordered(d1).map(\.uuid), ["c", "b", "a"])
+    // T-29
+    func testLegacyNamesMoveToTheFileAndStayInDefaults() {
+        defaults.set(Data(#"{"a":{"name":"Mail","color":"teal"}}"#.utf8), forKey: "labels")
+        _ = Labels(defaults: defaults, file: file)
+        let fresh = Labels(defaults: UserDefaults(suiteName: suite + ".empty")!, file: file)
+        XCTAssertEqual(fresh.all["a"]?.name, "Mail")
+        XCTAssertEqual(fresh.color(for: "a"), .swatch(.teal))
+        XCTAssertNotNil(defaults.data(forKey: "labels"))
     }
 
-    // T-22
-    func testNewDesktopsGoLastAndRemovedOnesArePruned() {
-        let labels = Labels(defaults: defaults)
-        labels.move("c", to: 0, within: desktops("D1", ["a", "b", "c"]))
-        let now = desktops("D1", ["a", "c", "n"])
-        XCTAssertEqual(labels.ordered(now).map(\.uuid), ["c", "a", "n"])
-        labels.prune(keeping: Set(now.map(\.uuid)))
-        XCTAssertFalse(labels.order.contains("b"))
-        labels.prune(keeping: [])
-        XCTAssertFalse(labels.order.isEmpty)
+    // T-30
+    func testReloadPicksUpTheCommandLineToolsWrite() throws {
+        let labels = Labels(defaults: defaults, file: file)
+        labels.setCustomColor("a", hex: "#336699")
+        try Data(##"{"a":{"color":"#336699","name":"From CLI"}}"##.utf8).write(to: file, options: .atomic)
+        XCTAssertTrue(labels.reload())
+        XCTAssertEqual(labels.all["a"]?.name, "From CLI")
+        XCTAssertFalse(labels.reload())
+    }
+
+    // T-31
+    func testAChangeReadsTheFileFirst() throws {
+        let labels = Labels(defaults: defaults, file: file)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(#"{"b":{"name":"From CLI"}}"#.utf8).write(to: file, options: .atomic)
+        labels.rename("a", to: "Mine")
+        let back = Labels(defaults: defaults, file: file)
+        XCTAssertEqual(back.all["b"]?.name, "From CLI")
+        XCTAssertEqual(back.all["a"]?.name, "Mine")
+    }
+
+    // T-32
+    func testUnreadableFileIsSetAsideNotOverwritten() throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not json".utf8).write(to: file)
+        let labels = Labels(defaults: defaults, file: file)
+        XCTAssertTrue(labels.all.isEmpty)
+        let aside = file.deletingPathExtension().appendingPathExtension("unreadable.json")
+        XCTAssertEqual(try String(contentsOf: aside, encoding: .utf8), "not json")
     }
 }
 
@@ -351,5 +384,124 @@ final class NameTransitionTests: XCTestCase {
         XCTAssertEqual(NameTransition.clampDuration(0), NameTransition.defaultDuration)
         XCTAssertEqual(NameTransition.clampDuration(0.5), 0.5)
         XCTAssertEqual(NameTransition.clampDuration(5), NameTransition.defaultDuration)
+    }
+}
+
+final class NameStyleTests: XCTestCase {
+    // T-34
+    func testPositionLoadAndGrid() {
+        XCTAssertEqual(NamePosition.load("bottomRight"), .bottomRight)
+        XCTAssertEqual(NamePosition.load("middle"), .center)
+        XCTAssertEqual(NamePosition.load(nil), .center)
+        XCTAssertEqual(NamePosition.topRight.column, 2)
+        XCTAssertEqual(NamePosition.topRight.row, 0)
+        XCTAssertEqual(NamePosition.bottom.column, 1)
+        XCTAssertEqual(NamePosition.bottom.row, 2)
+    }
+
+    // T-35
+    func testFontLoadFallsBackWhenTheFontIsGone() {
+        let available: Set<String> = ["Inter-Bold"]
+        XCTAssertEqual(NameFont.load("serif", available: available), .serif)
+        XCTAssertEqual(NameFont.load(NameFont.custom(postScriptName: "Inter-Bold").raw, available: available),
+                       .custom(postScriptName: "Inter-Bold"))
+        XCTAssertEqual(NameFont.load("font:Deleted-Bold", available: available), .rounded)
+        XCTAssertEqual(NameFont.load("comic", available: available), .rounded)
+        XCTAssertEqual(NameFont.load(nil, available: available), .rounded)
+    }
+
+    // T-36
+    func testGoogleFontURLs() {
+        XCTAssertEqual(GoogleFonts.cssURL(family: " Noto Sans Thai ", bold: true)?.absoluteString,
+                       "https://fonts.googleapis.com/css2?family=Noto%20Sans%20Thai:wght@700")
+        XCTAssertEqual(GoogleFonts.cssURL(family: "Lobster", bold: false)?.absoluteString,
+                       "https://fonts.googleapis.com/css2?family=Lobster")
+        XCTAssertEqual(GoogleFonts.cssURL(family: "Playfair Display", bold: false, text: "Playfair Display")?.absoluteString,
+                       "https://fonts.googleapis.com/css2?family=Playfair%20Display&text=Playfair%20Display")
+        XCTAssertNil(GoogleFonts.cssURL(family: "", bold: true))
+        XCTAssertNil(GoogleFonts.cssURL(family: "Inter&display=x", bold: true))
+        XCTAssertNil(GoogleFonts.cssURL(family: "../etc", bold: true))
+        XCTAssertNil(GoogleFonts.cssURL(family: String(repeating: "a", count: 65), bold: true))
+
+        let css = "@font-face { src: url(https://fonts.gstatic.com/s/inter/v1/x.ttf) format('truetype'); }"
+        XCTAssertEqual(GoogleFonts.fontURL(css: css)?.absoluteString, "https://fonts.gstatic.com/s/inter/v1/x.ttf")
+        XCTAssertNil(GoogleFonts.fontURL(css: "src: url(https://evil.example/x.ttf)"))
+        XCTAssertNil(GoogleFonts.fontURL(css: "src: url(http://fonts.gstatic.com/x.ttf)"))
+        XCTAssertNil(GoogleFonts.fontURL(css: "no font here"))
+    }
+}
+
+final class GoogleCatalogTests: XCTestCase {
+    private let sample = Data(#"""
+        )]}'
+        {"familyMetadataList":[
+         {"family":"Roboto","category":"Sans Serif","popularity":2},
+         {"family":"Inter","category":"Sans Serif","popularity":1},
+         {"family":"Roboto Mono","category":"Monospace","popularity":9},
+         {"family":"Noto Serif","category":"Serif","popularity":20},
+         {"category":"Display","popularity":3},
+         {"family":"Montserrat","category":"Sans Serif"}
+        ]}
+        """#.utf8)
+
+    // T-37
+    func testParseSkipsBadEntriesAndSortsByUse() {
+        let families = GoogleFonts.parseCatalog(sample)
+        XCTAssertEqual(families?.map(\.family), ["Inter", "Roboto", "Roboto Mono", "Noto Serif", "Montserrat"])
+        XCTAssertNil(GoogleFonts.parseCatalog(Data("not json".utf8)))
+        XCTAssertNil(GoogleFonts.parseCatalog(Data(#"{"other":1}"#.utf8)))
+    }
+
+    // T-38
+    func testSearchPutsNamesThatStartWithTheQueryFirst() {
+        let families = GoogleFonts.parseCatalog(sample)!
+        XCTAssertEqual(GoogleFonts.search("mon", in: families).map(\.family), ["Montserrat", "Roboto Mono"])
+        XCTAssertEqual(GoogleFonts.search("ïnter", in: families).map(\.family), ["Inter"])
+        XCTAssertEqual(GoogleFonts.search("ROBO", in: families).map(\.family), ["Roboto", "Roboto Mono"])
+        XCTAssertEqual(GoogleFonts.search("serif", in: families).map(\.family), ["Noto Serif"])
+        XCTAssertEqual(GoogleFonts.search("  ", in: families, limit: 2).map(\.family), ["Inter", "Roboto"])
+        XCTAssertTrue(GoogleFonts.search("zzz", in: families).isEmpty)
+    }
+}
+
+final class UpdateTests: XCTestCase {
+    private func v(_ s: String) -> Version { Version(s)! }
+
+    // T-39
+    func testVersionOrder() {
+        XCTAssertLessThan(v("0.2.0-beta.1"), v("0.2.0-beta.2"))
+        XCTAssertLessThan(v("0.2.0-beta.2"), v("0.2.0-beta.10"))
+        XCTAssertLessThan(v("0.2.0-beta.9"), v("0.2.0"))
+        XCTAssertLessThan(v("0.2.0"), v("v0.10.0"))
+        XCTAssertLessThan(v("0.2.0-alpha"), v("0.2.0-beta"))
+        XCTAssertEqual(v("v1.2"), v("1.2.0"))
+        XCTAssertEqual(v("1.0.0+build7").description, "1.0.0")
+        XCTAssertNil(Version("latest"))
+        XCTAssertNil(Version("1.2.3.4"))
+        XCTAssertNil(Version("1.-2.0"))
+        XCTAssertNil(Version("1.2.0-"))
+    }
+
+    private let list = Data(#"""
+        [
+         {"tag_name":"v0.4.0","draft":true,"prerelease":false,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.4.0","assets":[]},
+         {"tag_name":"v0.3.0-beta.1","draft":false,"prerelease":true,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.3.0-beta.1",
+          "assets":[{"name":"Petal.zip","browser_download_url":"https://github.com/daisy-technology/petal/releases/download/v0.3.0-beta.1/Petal.zip"}]},
+         {"tag_name":"v0.2.1","draft":false,"prerelease":false,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.2.1","assets":[]},
+         {"tag_name":"v9.0.0","draft":false,"prerelease":false,"html_url":"https://evil.example/petal","assets":[]},
+         {"tag_name":"v0.2.0-beta.1","draft":false,"prerelease":true,"html_url":"https://github.com/daisy-technology/petal/releases/tag/v0.2.0-beta.1","assets":[]}
+        ]
+        """#.utf8)
+
+    // T-40
+    func testNewerRelease() {
+        let beta = Updates.newer(than: v("0.2.0-beta.1"), in: list)
+        XCTAssertEqual(beta?.version.description, "0.3.0-beta.1")
+        XCTAssertEqual(beta?.download?.lastPathComponent, "Petal.zip")
+        let stable = Updates.newer(than: v("0.2.0"), in: list)
+        XCTAssertEqual(stable?.version.description, "0.2.1")
+        XCTAssertNil(stable?.download)
+        XCTAssertNil(Updates.newer(than: v("0.3.0"), in: list))
+        XCTAssertNil(Updates.newer(than: v("0.2.0"), in: Data("{\"message\":\"rate limited\"}".utf8)))
     }
 }
