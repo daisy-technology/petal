@@ -8,19 +8,48 @@ permissions:
   contents: write
 
 jobs:
+  cli:
+    name: CLI (${{ matrix.os }})
+    strategy:
+      matrix:
+        include:
+          - { os: macos-latest, asset: petal-macos }
+          - { os: windows-latest, asset: petal-windows.exe }
+          - { os: ubuntu-latest, asset: petal-linux }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release
+        working-directory: cli
+      - run: cargo build --release
+        working-directory: cli
+      - shell: bash
+        run: cp "cli/target/release/petal$([[ "$RUNNER_OS" == Windows ]] && echo .exe)" "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
   release:
     name: Build and publish
+    needs: cli
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - run: swift test
       - run: scripts/package.sh "${GITHUB_REF_NAME#v}"
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           shasum -a 256 dist/Petal.zip | tee dist/Petal.zip.sha256
+          (cd dist && shasum -a 256 petal-macos petal-windows.exe petal-linux | tee petal-cli.sha256)
           # A tag with a suffix (v0.1.0-beta.1) is published as a pre-release.
           pre=""; [[ "$GITHUB_REF_NAME" == *-* ]] && pre="--prerelease"
           gh release create "$GITHUB_REF_NAME" dist/Petal.zip dist/Petal.zip.sha256 \
+            dist/petal-macos dist/petal-windows.exe dist/petal-linux dist/petal-cli.sha256 \
             --title "Petal ${GITHUB_REF_NAME}" --generate-notes --verify-tag $pre

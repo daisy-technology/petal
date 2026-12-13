@@ -17,7 +17,7 @@ macOS calls every Space "Desktop 1", "Desktop 2" and gives you no way to rename 
 - press and hold to open Mission Control and drag the Desktop to a new place; Petal's list follows the real order
 - click the dot to pick one of eight colors, or drag along the hue strip for any color
 
-Petal also writes each Desktop's name in large, faint letters on its wallpaper, behind your windows. Mission Control keeps its own "Desktop 1, 2" labels, so while it's open Petal brings the name in front of the windows and you can see which Desktop is which, even one filled by a big app. A colored Desktop also gets a thin edge in that color. You can turn either one off in the menu, and a slider sets how big the name is. Hold the slider and the name comes in front of your windows so you see the size change as you drag. You can also pick how the name comes in (Fade, Zoom, Slide or None) and how long that takes; Petal plays it once each time you change either.
+When you switch Desktops, Petal shows the new one's name in the middle of the screen for a moment. Petal also writes each Desktop's name in large, faint letters on its wallpaper, behind your windows. Mission Control keeps its own "Desktop 1, 2" labels, so while it's open Petal brings the name in front of the windows and you can see which Desktop is which, even one filled by a big app. A colored Desktop also gets a thin edge in that color. You can turn any of these off in the menu, and a slider sets how big the name is. Hold the slider and the name comes in front of your windows so you see the size change as you drag. You can also pick how the name comes in (Fade, Zoom, Slide or None) and how long that takes; Petal plays it once each time you change either.
 
 Petal needs no account and makes no network requests. Naming and colors need no permissions. The first time you click a Desktop to switch to it, Petal asks for Accessibility access: macOS has no API for switching Desktops, so Petal presses your Mission Control shortcut (Control-arrow, or Control-number if you've turned those on) for you. Because Petal isn't notarized yet, macOS may ask you to allow it again after an update.
 
@@ -53,9 +53,27 @@ open dist/Petal.app
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch and release workflow.
 
-## Windows and Linux
+## Command line: macOS, Windows and Ubuntu
 
-Mac only for now. Windows and Linux versions are planned.
+`petal` is a small command line tool that names virtual desktops on all three systems. Download `petal-macos`, `petal-windows.exe` or `petal-linux` from the [latest release](https://github.com/daisy-technology/petal/releases).
+
+```sh
+petal list                 # every desktop, in order, with its name and id
+petal set 2 Mail           # name desktop 2
+petal set 2 ""             # back to the default name
+```
+
+Names live in one file per user, which `petal` owns: `~/Library/Application Support/Petal/labels.json` on macOS, `%APPDATA%\Petal\labels.json` on Windows, and `~/.config/petal/labels.json` on Linux. Set `PETAL_CONFIG_DIR` to use a different folder. After saving, `petal` copies the name to the system where it can:
+
+| System | What changes | Limits |
+|---|---|---|
+| Windows 11 24H2 (build 26100.2605) or later | The name in Task View, through [winvd](https://github.com/Ciantic/VirtualDesktopAccessor) | Older builds, Windows 10 included, get an error and nothing is renamed. The virtual desktop interfaces are undocumented and change between builds. |
+| Ubuntu with GNOME, X11 or Wayland | `org.gnome.desktop.wm.preferences workspace-names` | GNOME's overview doesn't show workspace names without an extension. |
+| macOS | Nothing in the system. Petal.app shows the name. | See below. |
+
+On macOS no API changes the "Desktop 1, 2" labels in Mission Control. `petal set` saves the name, and Petal.app picks it up at once and shows it in the menu bar, in a short notice in the middle of the screen when you switch Desktops, and over Mission Control. `petal` never calls `SLSSpaceSetName` or `CGSSpaceSetName`: the Dock ignores the result, and the call overwrites the Space's id, which breaks "Assign To Desktop". Changing the real label means injecting code into the Dock with System Integrity Protection off, and Petal doesn't do that.
+
+Build it with `cargo build --release` in `cli/`.
 
 ## License
 
