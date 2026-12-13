@@ -74,6 +74,12 @@ final class AppModel: ObservableObject {
     @Published var showHUD: Bool {
         didSet { UserDefaults.standard.set(showHUD, forKey: "showHUD") }
     }
+    /// Cover Mission Control's "Desktop N" labels with the names. Needs Accessibility to find them.
+    @Published var showBarLabels: Bool {
+        didSet { UserDefaults.standard.set(showBarLabels, forKey: "showBarLabels") }
+    }
+    @Published private(set) var accessibilityOn = AXIsProcessTrusted()
+    let googleFonts = GoogleCatalog()
 
     @Published var nameSize: Double {
         didSet {
@@ -132,6 +138,7 @@ final class AppModel: ObservableObject {
         showEdge = UserDefaults.standard.object(forKey: "showEdge") as? Bool ?? true
         showName = UserDefaults.standard.object(forKey: "showName") as? Bool ?? true
         showHUD = UserDefaults.standard.object(forKey: "showHUD") as? Bool ?? true
+        showBarLabels = UserDefaults.standard.object(forKey: "showBarLabels") as? Bool ?? true
         let size = UserDefaults.standard.double(forKey: "nameSize")
         nameSize = NameOverlay.sizes.contains(size) ? size : NameOverlay.defaultSize
         let fonts = FontLibrary.loadAll()
@@ -164,7 +171,7 @@ final class AppModel: ObservableObject {
         missionControl = MissionControlWatcher { [weak self] open in
             guard let self else { return }
             self.placeNames()
-            if open { self.barLabels.start() } else { self.barLabels.stop() }
+            if open, self.showBarLabels { self.barLabels.start() } else { self.barLabels.stop() }
             if !open {
                 self.tip.hide()
                 // Desktops may have been dragged into a new order, or closed.
@@ -239,7 +246,12 @@ final class AppModel: ObservableObject {
     func toggleColor(_ desktop: Desktop, _ swatch: Swatch) {
         objectWillChange.send()
         labels.toggleColor(desktop.uuid, swatch)
-        syncOverlays()
+        colorChosen(desktop)
+    }
+
+    /// A color only shows on screen through the edge, so choosing one turns the edge on.
+    private func colorChosen(_ desktop: Desktop) {
+        if labels.color(for: desktop.uuid) != nil, !showEdge { showEdge = true } else { syncOverlays() }
     }
 
     func clearColor(_ desktop: Desktop) {
@@ -277,13 +289,20 @@ final class AppModel: ObservableObject {
     }
 
     func recheckAccess() {
-        if needsAccessibility, Switcher.isTrusted(prompt: false) { needsAccessibility = false }
+        accessibilityOn = Switcher.isTrusted(prompt: false)
+        if needsAccessibility, accessibilityOn { needsAccessibility = false }
+    }
+
+    /// Turning the labels on without Accessibility asks macOS for it (macOS shows its dialog once).
+    func setBarLabels(_ on: Bool) {
+        showBarLabels = on
+        if on, !accessibilityOn { accessibilityOn = Switcher.isTrusted(prompt: true) }
     }
 
     func setCustomColor(_ desktop: Desktop, hue: Double) {
         objectWillChange.send()
         labels.setCustomColor(desktop.uuid, hex: Tint.hex(hue: hue))
-        syncOverlays()
+        colorChosen(desktop)
     }
 
     func setLaunchAtLogin(_ on: Bool) {
@@ -295,9 +314,15 @@ final class AppModel: ObservableObject {
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
+    /// The Google family being downloaded, so its row can show progress.
+    @Published private(set) var downloadingFamily: String?
+
     func addGoogleFont(_ family: String) {
-        fontStatus = "Downloading \(family.trimmingCharacters(in: .whitespaces))…"
+        guard downloadingFamily == nil else { return }
+        fontStatus = nil
+        downloadingFamily = family
         Task {
+            defer { downloadingFamily = nil }
             do {
                 use(try await FontLibrary.addGoogle(family: family))
             } catch {

@@ -41,6 +41,8 @@ struct MenuView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            BrandHeader()
+            Divider().padding(.bottom, 4)
             ForEach(Array(model.displays.enumerated()), id: \.element.id) { index, display in
                 if model.displays.count > 1 {
                     Text("Display \(index + 1)")
@@ -139,19 +141,19 @@ struct MenuView: View {
                 .transition(.opacity)
             }
             SettingRow(title: "When switching", isOn: $model.showHUD)
-            HStack {
-                Text("Mission Control labels")
-                Spacer()
-                if AXIsProcessTrusted() {
-                    Text("On").foregroundStyle(.secondary)
-                } else {
-                    Button("Allow…") { _ = Switcher.isTrusted(prompt: true) }
-                        .controlSize(.small)
-                        .help("Petal needs Accessibility access to find Mission Control's labels and cover them with your names.")
+            SettingRow(title: "Mission Control labels", isOn: Binding(
+                get: { model.showBarLabels },
+                set: { model.setBarLabels($0) }))
+                .help("Covers Mission Control's “Desktop 1, 2…” with your names.")
+            if model.showBarLabels && !model.accessibilityOn {
+                HStack(spacing: 4) {
+                    Text("Needs Accessibility access.").foregroundStyle(.secondary)
+                    Button("Open Settings", action: Switcher.openAccessibilitySettings).buttonStyle(.link)
                 }
+                .font(.caption)
+                .padding(.horizontal, Metrics.inset)
+                .padding(.bottom, 4)
             }
-            .frame(height: Metrics.rowHeight - 4)
-            .padding(.horizontal, Metrics.inset)
 
             Divider().padding(.vertical, 6)
 
@@ -246,6 +248,10 @@ struct DesktopRow: View {
                         .onSubmit(commit)
                         .onExitCommand { editing = false }
                         .onChange(of: focused) { _, isFocused in if !isFocused { commit() } }
+                    Button("Save", action: commit)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .help("Save the name (or press Return)")
                 } else {
                     Text(name)
                         .lineLimit(1)
@@ -397,6 +403,7 @@ struct DesktopRow: View {
             }
         }
         .frame(width: 12, height: 12)
+        .overlay(Circle().strokeBorder(.primary.opacity(picking ? 0.6 : 0), lineWidth: 1.5).padding(-3))
         .frame(width: 18, height: 18)
         .contentShape(Rectangle())
     }
@@ -454,8 +461,6 @@ struct FontRow: View {
     @ObservedObject var model: AppModel
     let onImport: () -> Void
     @State private var addingGoogle = false
-    @State private var family = ""
-    @FocusState private var focused: Bool
 
     private var title: String {
         if case .custom(let name) = model.nameFont {
@@ -486,7 +491,6 @@ struct FontRow: View {
                     Divider()
                     Button("Add from Google Fonts…") {
                         withAnimation(Metrics.spring) { addingGoogle = true }
-                        focused = true
                     }
                     Button("Import Font File…", action: onImport)
                 } label: {
@@ -498,24 +502,10 @@ struct FontRow: View {
             }
 
             if addingGoogle {
-                HStack(spacing: 6) {
-                    TextField("Family, like Inter", text: $family)
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.small)
-                        .focused($focused)
-                        .onSubmit(add)
-                    Button("Add", action: add)
-                        .controlSize(.small)
-                        .disabled(family.trimmingCharacters(in: .whitespaces).isEmpty)
-                    Button {
-                        withAnimation(Metrics.spring) { addingGoogle = false }
-                        model.clearFontStatus()
-                    } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Cancel")
+                GoogleFontBrowser(model: model, catalog: model.googleFonts) {
+                    withAnimation(Metrics.spring) { addingGoogle = false }
+                    model.clearFontStatus()
                 }
-                .padding(.horizontal, Metrics.inset)
-                .padding(.bottom, 4)
                 .transition(.opacity)
             }
 
@@ -532,15 +522,8 @@ struct FontRow: View {
         }
         .onChange(of: model.nameFont) { _, _ in
             if model.fontStatus == nil { withAnimation(Metrics.spring) { addingGoogle = false } }
-            family = ""
         }
         .animation(Metrics.spring, value: model.fontStatus)
-    }
-
-    private func add() {
-        let name = family.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
-        model.addGoogleFont(name)
     }
 }
 

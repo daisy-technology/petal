@@ -75,8 +75,12 @@ public final class Labels {
     private static let legacyKey = "labels"
 
     /// `~/Library/Application Support/Petal/labels.json`.
+    /// `PETAL_CONFIG_DIR` moves the folder, the same override the `petal` tool reads.
     public static var defaultFile: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        if let dir = ProcessInfo.processInfo.environment["PETAL_CONFIG_DIR"], !dir.isEmpty {
+            return URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent("labels.json")
+        }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Petal/labels.json")
     }
 
