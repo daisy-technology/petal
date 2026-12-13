@@ -386,3 +386,45 @@ final class NameTransitionTests: XCTestCase {
         XCTAssertEqual(NameTransition.clampDuration(5), NameTransition.defaultDuration)
     }
 }
+
+final class NameStyleTests: XCTestCase {
+    // T-34
+    func testPositionLoadAndGrid() {
+        XCTAssertEqual(NamePosition.load("bottomRight"), .bottomRight)
+        XCTAssertEqual(NamePosition.load("middle"), .center)
+        XCTAssertEqual(NamePosition.load(nil), .center)
+        XCTAssertEqual(NamePosition.topRight.column, 2)
+        XCTAssertEqual(NamePosition.topRight.row, 0)
+        XCTAssertEqual(NamePosition.bottom.column, 1)
+        XCTAssertEqual(NamePosition.bottom.row, 2)
+    }
+
+    // T-35
+    func testFontLoadFallsBackWhenTheFontIsGone() {
+        let available: Set<String> = ["Inter-Bold"]
+        XCTAssertEqual(NameFont.load("serif", available: available), .serif)
+        XCTAssertEqual(NameFont.load(NameFont.custom(postScriptName: "Inter-Bold").raw, available: available),
+                       .custom(postScriptName: "Inter-Bold"))
+        XCTAssertEqual(NameFont.load("font:Deleted-Bold", available: available), .rounded)
+        XCTAssertEqual(NameFont.load("comic", available: available), .rounded)
+        XCTAssertEqual(NameFont.load(nil, available: available), .rounded)
+    }
+
+    // T-36
+    func testGoogleFontURLs() {
+        XCTAssertEqual(GoogleFonts.cssURL(family: " Noto Sans Thai ", bold: true)?.absoluteString,
+                       "https://fonts.googleapis.com/css2?family=Noto%20Sans%20Thai:wght@700")
+        XCTAssertEqual(GoogleFonts.cssURL(family: "Lobster", bold: false)?.absoluteString,
+                       "https://fonts.googleapis.com/css2?family=Lobster")
+        XCTAssertNil(GoogleFonts.cssURL(family: "", bold: true))
+        XCTAssertNil(GoogleFonts.cssURL(family: "Inter&display=x", bold: true))
+        XCTAssertNil(GoogleFonts.cssURL(family: "../etc", bold: true))
+        XCTAssertNil(GoogleFonts.cssURL(family: String(repeating: "a", count: 65), bold: true))
+
+        let css = "@font-face { src: url(https://fonts.gstatic.com/s/inter/v1/x.ttf) format('truetype'); }"
+        XCTAssertEqual(GoogleFonts.fontURL(css: css)?.absoluteString, "https://fonts.gstatic.com/s/inter/v1/x.ttf")
+        XCTAssertNil(GoogleFonts.fontURL(css: "src: url(https://evil.example/x.ttf)"))
+        XCTAssertNil(GoogleFonts.fontURL(css: "src: url(http://fonts.gstatic.com/x.ttf)"))
+        XCTAssertNil(GoogleFonts.fontURL(css: "no font here"))
+    }
+}

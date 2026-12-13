@@ -81,6 +81,24 @@ final class AppModel: ObservableObject {
             syncOverlays()
         }
     }
+    @Published var nameFont: NameFont {
+        didSet {
+            UserDefaults.standard.set(nameFont.raw, forKey: "nameFont")
+            syncOverlays()
+            playTransitionPreview()
+        }
+    }
+    @Published var namePosition: NamePosition {
+        didSet {
+            UserDefaults.standard.set(namePosition.rawValue, forKey: "namePosition")
+            syncOverlays()
+            playTransitionPreview()
+        }
+    }
+    /// Fonts imported or downloaded, registered for Petal at launch.
+    @Published private(set) var addedFonts: [FontLibrary.Added] = []
+    /// What happened to the last font being added: nil, "Downloading…", or why it failed.
+    @Published private(set) var fontStatus: String?
     @Published var nameTransition: NameTransition {
         didSet { UserDefaults.standard.set(nameTransition.rawValue, forKey: "nameTransition") }
     }
@@ -116,6 +134,10 @@ final class AppModel: ObservableObject {
         showHUD = UserDefaults.standard.object(forKey: "showHUD") as? Bool ?? true
         let size = UserDefaults.standard.double(forKey: "nameSize")
         nameSize = NameOverlay.sizes.contains(size) ? size : NameOverlay.defaultSize
+        let fonts = FontLibrary.loadAll()
+        addedFonts = fonts
+        nameFont = NameFont.load(UserDefaults.standard.string(forKey: "nameFont"), available: Set(fonts.map(\.postScriptName)))
+        namePosition = NamePosition.load(UserDefaults.standard.string(forKey: "namePosition"))
         nameTransition = NameTransition.load(UserDefaults.standard.string(forKey: "nameTransition"))
         nameTransitionDuration = NameTransition.clampDuration(UserDefaults.standard.double(forKey: "nameTransitionDuration"))
         let onChange: @Sendable (Notification) -> Void = { [weak self] _ in
@@ -273,6 +295,42 @@ final class AppModel: ObservableObject {
         launchAtLogin = SMAppService.mainApp.status == .enabled
     }
 
+    func addGoogleFont(_ family: String) {
+        fontStatus = "Downloading \(family.trimmingCharacters(in: .whitespaces))…"
+        Task {
+            do {
+                use(try await FontLibrary.addGoogle(family: family))
+            } catch {
+                fontStatus = error.localizedDescription
+            }
+        }
+    }
+
+    /// Opens a file picker for a .ttf, .otf or .ttc. The menu closes while it's open.
+    func importFont() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.font]
+        panel.message = "Choose a font for your Desktop names"
+        NSApp.activate()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            use(try FontLibrary.importFile(url))
+        } catch {
+            fontStatus = error.localizedDescription
+        }
+    }
+
+    private func use(_ font: FontLibrary.Added) {
+        fontStatus = nil
+        if !addedFonts.contains(font) {
+            addedFonts.append(font)
+            addedFonts.sort { $0.family.localizedStandardCompare($1.family) == .orderedAscending }
+        }
+        nameFont = .custom(postScriptName: font.postScriptName)
+    }
+
+    func clearFontStatus() { fontStatus = nil }
+
     func previewName(_ on: Bool) {
         previewEnd?.cancel()
         previewingName = on
@@ -305,7 +363,8 @@ final class AppModel: ObservableObject {
         for desktop in snapshot.desktops {
             let tint = labels.color(for: desktop.uuid)
             if showEdge, let tint { edge[desktop.uuid] = AnyView(EdgeOverlay(color: tint.color)) }
-            if showName { name[desktop.uuid] = AnyView(NameOverlay(name: labels.name(for: desktop), color: tint?.color, size: nameSize, stage: stage)) }
+            if showName { name[desktop.uuid] = AnyView(NameOverlay(name: labels.name(for: desktop), color: tint?.color, size: nameSize,
+                                                                     font: nameFont, position: namePosition, stage: stage)) }
         }
         barLabels.snapshot = snapshot
         barLabels.names = Dictionary(uniqueKeysWithValues: snapshot.desktops.map {

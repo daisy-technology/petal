@@ -88,6 +88,20 @@ struct MenuView: View {
                     }
                     .help("Hold the slider to preview the name over your windows.")
 
+                    FontRow(model: model, onImport: {
+                        dismiss()
+                        model.importFont()
+                    })
+
+                    HStack(alignment: .top, spacing: 8) {
+                        Text("Position").foregroundStyle(.secondary).frame(width: 66, alignment: .leading)
+                            .padding(.top, 4)
+                        PositionPicker(position: $model.namePosition, name: model.title,
+                                       font: model.nameFont, color: model.activeColor?.color)
+                    }
+                    .padding(.horizontal, Metrics.inset)
+                    .padding(.vertical, 4)
+
                     LabeledRow(title: "Transition") {
                         Spacer()
                         Picker("Transition", selection: $model.nameTransition.animation(Metrics.spring)) {
@@ -431,6 +445,160 @@ struct FitWindow: NSViewRepresentable {
             rect.size.height = height
             window.setFrame(rect, display: true)
         }
+    }
+}
+
+/// Picks the name's typeface. Each choice is drawn in its own font, and new ones come
+/// from Google Fonts (typed by name, right here) or from a font file.
+struct FontRow: View {
+    @ObservedObject var model: AppModel
+    let onImport: () -> Void
+    @State private var addingGoogle = false
+    @State private var family = ""
+    @FocusState private var focused: Bool
+
+    private var title: String {
+        if case .custom(let name) = model.nameFont {
+            return model.addedFonts.first { $0.postScriptName == name }?.family ?? name
+        }
+        return model.nameFont.title
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            LabeledRow(title: "Font") {
+                Spacer()
+                Menu {
+                    Picker("Font", selection: $model.nameFont) {
+                        ForEach(NameFont.builtIn, id: \.self) { font in
+                            Text(font.title).font(font.font(size: 13)).tag(font)
+                        }
+                        if !model.addedFonts.isEmpty {
+                            Divider()
+                            ForEach(model.addedFonts) { added in
+                                Text(added.family).font(.custom(added.postScriptName, size: 13))
+                                    .tag(NameFont.custom(postScriptName: added.postScriptName))
+                            }
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    Divider()
+                    Button("Add from Google Fonts…") {
+                        withAnimation(Metrics.spring) { addingGoogle = true }
+                        focused = true
+                    }
+                    Button("Import Font File…", action: onImport)
+                } label: {
+                    Text(title).font(model.nameFont.font(size: 13))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("Font, \(title)")
+            }
+
+            if addingGoogle {
+                HStack(spacing: 6) {
+                    TextField("Family, like Inter", text: $family)
+                        .textFieldStyle(.roundedBorder)
+                        .controlSize(.small)
+                        .focused($focused)
+                        .onSubmit(add)
+                    Button("Add", action: add)
+                        .controlSize(.small)
+                        .disabled(family.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button {
+                        withAnimation(Metrics.spring) { addingGoogle = false }
+                        model.clearFontStatus()
+                    } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Cancel")
+                }
+                .padding(.horizontal, Metrics.inset)
+                .padding(.bottom, 4)
+                .transition(.opacity)
+            }
+
+            if let status = model.fontStatus {
+                Text(status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Metrics.inset)
+                    .padding(.bottom, 4)
+                    .transition(.opacity)
+            }
+        }
+        .onChange(of: model.nameFont) { _, _ in
+            if model.fontStatus == nil { withAnimation(Metrics.spring) { addingGoogle = false } }
+            family = ""
+        }
+        .animation(Metrics.spring, value: model.fontStatus)
+    }
+
+    private func add() {
+        let name = family.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        model.addGoogleFont(name)
+    }
+}
+
+/// A small picture of the screen. The name sits where it will on the wallpaper; click
+/// any of the nine spots to move it there.
+struct PositionPicker: View {
+    @Binding var position: NamePosition
+    let name: String
+    let font: NameFont
+    let color: Color?
+    @State private var hovering: NamePosition?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(LinearGradient(colors: [Color(red: 0.24, green: 0.33, blue: 0.52), Color(red: 0.12, green: 0.16, blue: 0.3)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            // The menu bar, so top reads as top.
+            VStack { Rectangle().fill(.white.opacity(0.18)).frame(height: 5); Spacer() }
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+            Text(name)
+                .font(font.font(size: 12))
+                .foregroundStyle((color ?? .white).opacity(0.9))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .padding(.horizontal, 8)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: position.alignment)
+                .animation(Metrics.spring, value: position)
+
+            Grid(horizontalSpacing: 0, verticalSpacing: 0) {
+                ForEach(0..<3, id: \.self) { row in
+                    GridRow {
+                        ForEach(0..<3, id: \.self) { column in
+                            let spot = NamePosition.allCases[row * 3 + column]
+                            Button { position = spot } label: {
+                                Circle()
+                                    .strokeBorder(.white.opacity(spot == hovering ? 0.9 : 0.45), lineWidth: 1)
+                                    .background(Circle().fill(.white.opacity(spot == position ? 0.0 : 0.12)))
+                                    .frame(width: 7, height: 7)
+                                    .opacity(spot == position ? 0 : 1)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: spot.alignment)
+                                    .padding(6)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .onHover { hovering = $0 ? spot : (hovering == spot ? nil : hovering) }
+                            .accessibilityLabel(spot.title)
+                            .accessibilityAddTraits(spot == position ? .isSelected : [])
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: 168, height: 105)
+        .help("Where the name sits on the wallpaper. Click a spot to move it.")
     }
 }
 

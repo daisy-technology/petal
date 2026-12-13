@@ -495,19 +495,32 @@ struct NameOverlay: View {
     let name: String
     let color: Color?
     let size: Double
+    let font: NameFont
+    let position: NamePosition
     @ObservedObject var stage: NameStage
 
     var body: some View {
         Text(name)
-            .font(.system(size: size, weight: .bold, design: .rounded))
+            .font(font.font(size: size))
             .lineLimit(1)
             .minimumScaleFactor(0.2)
             .foregroundStyle((color ?? .white).opacity(0.65))
             .shadow(color: .black.opacity(0.35), radius: 14, y: 2)
-            .padding(.horizontal, 80)
             // Zoom grows it from 92%; Slide lifts it 40 pt into place.
-            .scaleEffect(stage.settled || stage.style != .zoom ? 1 : 0.92)
+            .scaleEffect(stage.settled || stage.style != .zoom ? 1 : 0.92, anchor: position.unitPoint)
             .offset(y: stage.settled || stage.style != .slide ? 0 : 40)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 80)
+            .padding(.vertical, 64)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: position.alignment)
+    }
+}
+
+extension NamePosition {
+    var alignment: Alignment {
+        [Alignment.topLeading, .top, .topTrailing, .leading, .center, .trailing, .bottomLeading, .bottom, .bottomTrailing][row * 3 + column]
+    }
+
+    var unitPoint: UnitPoint {
+        UnitPoint(x: Double(column) / 2, y: Double(row) / 2)
     }
 }
